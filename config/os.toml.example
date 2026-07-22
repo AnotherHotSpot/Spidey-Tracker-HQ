@@ -1,0 +1,181 @@
+# HQ/OS configuration — copy to config/os.toml and adjust.
+# config/os.toml is gitignored (per-machine); this example is the reference.
+# No secrets in here, ever.
+
+[llm]
+# subscription (default): agent runs on your Claude Code (Max plan) login —
+#   run `claude` once and log in; no API key, no extra billing. Any
+#   ANTHROPIC_API_KEY is scrubbed from the agent so nothing bills by accident.
+# api: pay-as-you-go with ANTHROPIC_API_KEY from .env (real dollars,
+#   full cost ledger semantics).
+prefer = "subscription"
+
+[agent]
+# Model for interactive agent turns. See config/pricing.toml (Phase 2) for rates.
+model = "claude-opus-4-8"
+# Cheaper model background jobs downgrade to at the daily soft cap (Phase 2).
+background_model = "claude-haiku-4-5"
+# Hard cap on tool-use round trips per utterance.
+max_tool_turns = 8
+# Max output tokens per model call (thinking included; streaming, so safe to raise).
+max_tokens = 16000
+# Thinking/effort depth: low | medium | high | xhigh | max
+effort = "high"
+# Persona dials (0-100), also draggable live in the Jarvis Settings tab. wit =
+# how much dry humor/personality shows; depth = how thorough answers are (spoken
+# replies stay brief regardless). Fed into the system prompt.
+wit = 50
+depth = 50
+
+# Mutate tools listed here execute WITHOUT a confirmation card. Trust is opt-in,
+# per tool. Everything not listed (or false) proposes and waits for approval.
+[agent.auto]
+# create_task = true
+# log_expense = true
+
+# Self-update (the Forge) — Jarvis rewriting HQ's own source code when you ask
+# him to change how he works. OFF by default (this is self-modification).
+# Even when on, every update needs one confirmation, is blocked in sessions
+# that touched the web (taint wall), can only edit inside the repo (never
+# .env/data/.git), can only run npm test / npm run build / read-mostly git,
+# only applies if the test suite and build are green, and is committed to git
+# with a checkpoint commit so a failure rolls back exactly.
+[agent.forge]
+enabled = false
+
+
+# WS2: web access for the agent (WebSearch + WebFetch). Every use is gated:
+# per-turn cap, domain allow/block lists, and fetched pages are treated as
+# untrusted data (never instructions). Set enabled = false to turn it all off.
+[agent.web]
+enabled = false
+max_uses_per_turn = 6
+# allow_domains = ["wikipedia.org", "weather.gov"]   # empty = all (minus blocks)
+# block_domains = ["example-spam.com"]
+# scout_model = ""   # model for the web-only Scout sub-agent (empty = main model)
+
+# The Scout is the web-facing plane. With os_sandbox on (default), the child
+# process that parses raw web content runs under Node's Permission Model: it can
+# read only its own code + the Claude login, write only temp, and cannot spawn
+# processes or worker threads — so a hijacked Scout can't read your data or drop
+# a payload. Runtime-enforced, not a kernel sandbox (see THREAT_MODEL Threat 6).
+# Turn off ONLY if a Node/SDK change makes the Scout need a wider grant.
+[agent.scout]
+os_sandbox = true
+
+
+# System access — Jarvis reaching your actual machine (files, apps, commands).
+# Layered gates: this master switch, plus allow_write / allow_exec below, plus
+# the kernel refuses ALL of these the moment a conversation has touched the web
+# (untrusted content), plus every write/exec asks first. Paths are confined to
+# root_dirs (empty = your home folder). There is no delete tool.
+[agent.system]
+enabled = false
+allow_write = false
+allow_exec = false
+root_dirs = []
+
+[voice]
+# false = no mic access, no listener thread, no models loaded — nothing.
+# To turn on: `npm run os:models` once (downloads the four local models,
+# ~300MB), set enabled = true, restart HQ, click the orb (bottom-right).
+enabled = false
+# The wake phrase (any English words — encoded against the KWS model).
+wake_word = "jarvis"
+# Spoken-reply style: "jarvis" (composed British-butler AI, addresses you as
+# sir) or "none" (plain). The voice itself is Kokoro bm_george (British English
+# male) — see tts_engine below.
+persona = "jarvis"
+# How long to wait for speech after the wake word / after a confirm readback.
+listen_window_ms = 8000
+confirm_window_ms = 12000
+# Continuous conversation: after you wake him with his name, he keeps listening
+# for follow-ups (no need to repeat the name) until you go quiet for
+# conversation_window_ms or say a closing phrase ("that's all"). Toggle it live
+# in the Jarvis Settings tab.
+conversation_mode = false
+conversation_window_ms = 11000
+# Wake-word sensitivity: lower = more sensitive (more false positives).
+# The bare name "jarvis" is short, so this is 0.15 (vs 0.2 for two words).
+# Too deaf? toward 0.1. Too eager? toward 0.25.
+kws_threshold = 0.2
+# Barge-in on ANY speech while HQ talks (wake-word barge-in is always on).
+# Needs good echo cancellation or HQ hears itself.
+vad_barge_in = false
+# CPU threads for whisper transcription.
+stt_threads = 2
+# TTS engine: "kokoro" (Kokoro-82M via kokoro-js — higher quality, the default)
+# or "piper" (sherpa-onnx, lighter/faster). After changing: `npm run os:models`
+# then restart HQ.
+tts_engine = "kokoro"
+# Kokoro voice. British English males: bm_george (default), bm_lewis, bm_daniel,
+# bm_fable. Full list: hf.co/hexgrad/Kokoro-82M. (US males start am_, etc.)
+kokoro_voice = "bm_george"
+# Kokoro model precision: q8 (default, ~90MB) | fp32 (best, ~330MB) | q4 (fast).
+kokoro_dtype = "q8"
+# Piper fallback voice (only when tts_engine = "piper"), from the sherpa-onnx
+# tts-models release (vits-piper-<tts_voice>.tar.bz2). Samples:
+# https://rhasspy.github.io/piper-samples/
+tts_voice = "en_GB-alan-medium"
+# Speaker id for multi-speaker voices (en_GB-vctk has 109); single voices use 0.
+tts_speaker = 0
+
+[vault]
+# Absolute path to your Obsidian vault root. Empty = vault features off
+# (tools answer "not configured", no watcher, no indexing).
+# HQ indexes the whole vault (read-only) but only ever WRITES inside the
+# vault's HQ/ folder — creates and appends, never deletes, never touches a
+# file it didn't create. Every write shows a diff first.
+path = ""
+
+[brain]
+# The self-updating brain: distills your os_events into durable facts +
+# falsifiable patterns (HQ/Brain/*.md in the vault), learns from your
+# corrections, and feeds what it knows back into every agent turn.
+enabled = true
+review_threshold = 0.7        # diffs below this confidence wait for your review
+retire_threshold = 0.3        # patterns decaying below this auto-retire (kept, not deleted)
+suppress_after_rejections = 2 # reject a proposal this often -> stop re-proposing it
+max_events_per_run = 500      # cap on events fed to one distillation
+feed_forward_items = 6        # top-k brain memories injected into each agent turn
+nightly = "23 3 * * *"        # cron for the nightly distillation
+
+# No [budget] section: HQ/OS runs on your Claude subscription, which has no
+# per-call billing. The agent is never paused for a spend cap. /os/usage shows
+# plain activity (calls, tokens, cache efficiency, latency) — no money.
+
+[face]
+# The holographic Jarvis face. Drop the Alfred OBJ at
+# frontend/public/models/alfred.obj — until then a stand-in head renders.
+theme = "holo"                    # holo (cyan/teal) | ember | chrome
+model_path = "/models/alfred.obj"
+# CC-BY: the Alfred sculpt requires crediting its author. Shown in the UI.
+attribution = "Alfred Head Stylized — Robert Marzullo (CC-BY)"
+
+# Voice-activated protocols: say "Activate <name> Protocol". Content, All Ears,
+# and Study are harmless toggles (also flippable in the Jarvis Settings tab).
+[protocols.study]
+# Study Mode runs a Pomodoro cycle by default: focus_minutes of studying,
+# break_minutes off between rounds, and after `cycles` rounds a
+# long_break_minutes break closes the set (each phase change is announced).
+pomodoro = true
+focus_minutes = 25
+break_minutes = 5
+long_break_minutes = 15
+cycles = 4
+# Legacy single-countdown length, used only when pomodoro = false.
+minutes = 60
+
+# DANGER — the Deadman protocol is a voice-ONLY self-destruct. OFF by default.
+# When enabled, saying "Activate Deadman Protocol" and then the passphrase
+# "Confirm Deadman" PERMANENTLY erases your HQ with no recovery. There is
+# deliberately no API, agent, or UI trigger — only the local microphone, so a
+# hijacked agent or a forged request can never fire it.
+[protocols.deadman]
+enabled = false
+# "data" = the data/ folder (db + all backups + logs + models), config/os.toml,
+# and .env — every file holding real data (app code survives, so HQ can be
+# rebuilt). "all" = the ENTIRE hq folder (source, node_modules, git included).
+scope = "data"
+# How long the spoken-passphrase window stays open after arming (ms).
+confirm_window_ms = 30000

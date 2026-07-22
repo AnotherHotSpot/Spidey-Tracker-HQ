@@ -1,0 +1,198 @@
+/* Résumé editor: editor left, printable preview right. The preview is a real
+   page-width document (white, serif) — what you see is what prints. */
+
+/* --stick-top (topbar + Content banner) and --rbar-h (this bar's own height) are
+   measured in Resume.jsx; the fallbacks are just sane defaults before first paint. */
+.resume-page { --stick-top: 65px; --rbar-h: 58px; }
+
+/* The action bar rides along at the top, docked under the app's topbar. The
+   negative margins cancel .content's padding so the bar (and its backdrop) span
+   edge to edge — otherwise scrolling content shows through the gutters. */
+.resume-page .page-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  position: sticky;
+  top: var(--stick-top);
+  z-index: 15;                 /* above the scrolling editor, below .topbar (20) */
+  margin: -24px -26px 14px;
+  padding: 11px 26px;
+  background: rgba(20, 8, 6, 0.92);
+  backdrop-filter: blur(8px);
+  border-bottom: 1px solid var(--border-soft);
+}
+.resume-picker {
+  background: var(--panel-solid);
+  border: 1px solid var(--border);
+  color: var(--text);
+  border-radius: 6px;
+  padding: 7px 10px;
+  font: inherit;
+}
+.resume-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-left: auto; }
+.resume-masked { border-color: var(--warn); margin-bottom: 14px; }
+
+.resume-split {
+  display: grid;
+  grid-template-columns: minmax(340px, 1fr) minmax(420px, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+/* One column: the preview sits BELOW the editor, so pinning it would just cover
+   what you're typing. Let it flow, and let it be as tall as it needs. */
+@media (max-width: 1100px) {
+  .resume-split { grid-template-columns: 1fr; }
+  .resume-preview-wrap { position: static; }
+  .resume-preview { max-height: none; }
+}
+
+.resume-editor { display: flex; flex-direction: column; gap: 14px; }
+.resume-h2 { margin: 0 0 12px; font-size: 14px; letter-spacing: 0.04em; color: var(--ember); text-transform: uppercase; }
+
+.resume-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+@media (max-width: 640px) { .resume-grid { grid-template-columns: 1fr; } }
+
+.resume-field { display: flex; flex-direction: column; gap: 4px; }
+.resume-field > span { font-size: 11.5px; color: var(--muted); }
+.resume-field input,
+.resume-field textarea,
+.resume-body,
+.resume-entry-title,
+.resume-sec-title,
+.resume-link-row input {
+  background: var(--panel-solid);
+  border: 1px solid var(--border-soft);
+  border-radius: 6px;
+  color: var(--text);
+  padding: 8px 10px;
+  font: inherit;
+  font-size: 13px;
+  width: 100%;
+}
+.resume-field textarea, .resume-body { resize: vertical; line-height: 1.5; }
+.resume-field input:focus,
+.resume-field textarea:focus,
+.resume-body:focus,
+.resume-entry-title:focus,
+.resume-sec-title:focus { outline: none; border-color: var(--accent); }
+.resume-field input:disabled, .resume-field textarea:disabled,
+.resume-body:disabled, .resume-entry-title:disabled, .resume-sec-title:disabled { opacity: 0.55; }
+
+.resume-sec-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+.resume-sec-title { font-size: 14px; font-weight: 600; letter-spacing: 0.03em; }
+.resume-sec-btns { display: flex; gap: 4px; flex: none; }
+
+.ibtn {
+  border: 1px solid var(--border-soft);
+  background: var(--panel-solid);
+  color: var(--muted);
+  border-radius: 5px;
+  cursor: pointer;
+  font-size: 12px;
+  line-height: 1;
+  padding: 6px 8px;
+}
+.ibtn:hover:not(:disabled) { color: var(--text); border-color: var(--accent); }
+.ibtn.danger:hover:not(:disabled) { color: var(--danger); border-color: var(--danger); }
+.ibtn:disabled { opacity: 0.35; cursor: default; }
+
+.resume-entry {
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  padding: 10px;
+  margin-bottom: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: rgba(0, 0, 0, 0.15);
+}
+.resume-entry-top { display: flex; gap: 8px; align-items: center; }
+.resume-entry-title { font-weight: 600; }
+.resume-check { display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--muted); }
+
+.resume-links { margin-top: 12px; }
+.resume-links-head { display: flex; align-items: center; justify-content: space-between; font-size: 11.5px; color: var(--muted); margin-bottom: 6px; }
+.resume-link-row { display: grid; grid-template-columns: 1fr 2fr auto; gap: 6px; margin-bottom: 6px; }
+.resume-add-sec { display: flex; gap: 8px; }
+
+/* "or paste" divider in the import dialog */
+.resume-import-or {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 14px 0 10px;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+.resume-import-or::before, .resume-import-or::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--border-soft);
+}
+
+/* ---- the printable document ---- */
+/* Docks below the sticky action bar and stays put while you scroll the editor;
+   a long résumé scrolls INSIDE the sheet rather than running off the page. */
+.resume-preview-wrap {
+  position: sticky;
+  top: calc(var(--stick-top) + var(--rbar-h) + 14px);
+}
+.resume-preview {
+  background: #fff;
+  color: #14110f;
+  border-radius: 8px;
+  padding: 44px 46px;
+  font-family: 'Georgia', 'Times New Roman', serif;
+  font-size: 12.5px;
+  line-height: 1.45;
+  box-shadow: 0 10px 40px rgba(0, 0, 0, 0.5);
+  max-height: calc(100vh - var(--stick-top) - var(--rbar-h) - 34px);
+  overflow: auto;
+}
+.rp-head { border-bottom: 1.5px solid #14110f; padding-bottom: 10px; margin-bottom: 14px; }
+.rp-head h1 { margin: 0; font-size: 25px; letter-spacing: 0.02em; }
+.rp-headline { font-style: italic; color: #4a423c; margin-top: 3px; }
+.rp-contact { margin-top: 6px; font-size: 11.5px; color: #3b342f; }
+.rp-contact a { color: #3b342f; }
+
+.rp-sec { margin-bottom: 15px; }
+.rp-sec h2 {
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.13em;
+  border-bottom: 0.8px solid #b9ada4;
+  padding-bottom: 3px;
+  margin: 0 0 8px;
+}
+.rp-body { margin: 0; }
+.rp-entry { margin-bottom: 10px; break-inside: avoid; }
+.rp-entry-head { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; }
+.rp-title { font-weight: 700; }
+.rp-org { font-weight: 400; }
+.rp-dates { font-size: 11px; color: #5b524b; white-space: nowrap; }
+.rp-loc { font-size: 11px; color: #5b524b; font-style: italic; }
+.rp-bullets { margin: 4px 0 0; padding-left: 17px; }
+.rp-bullets li { margin-bottom: 2px; }
+
+/* ---- print: the preview IS the export (no PDF dependency) ---- */
+@media print {
+  /* Hide the whole app chrome, then re-show only the document. */
+  .sidebar, .topbar, .no-print, .voice-orb, .voice-orb-bubble,
+  .protocol-banner, .protocol-floats, .ember-glow, canvas { display: none !important; }
+  .app { padding: 0 !important; display: block !important; }
+  .main, .content { margin: 0 !important; padding: 0 !important; overflow: visible !important; }
+  .resume-split { display: block !important; }
+  .resume-preview-wrap { position: static !important; }
+  .resume-preview {
+    box-shadow: none !important;
+    border-radius: 0 !important;
+    max-height: none !important;
+    overflow: visible !important;
+    padding: 0 !important;
+    font-size: 11pt;
+    color: #000;
+  }
+  @page { margin: 14mm; }
+}

@@ -1,0 +1,146 @@
+'use client';
+
+import { useEffect, useState } from 'react';
+import { Card, CardTitleEmber } from '@/components/ui/card';
+import { Button } from '@/components/ui/button';
+import { Badge } from '@/components/ui/badge';
+import { Input } from '@/components/ui/input';
+import { api } from '@/lib/api';
+import EmailTemplates from '@/components/EmailTemplates';
+import DataBackup from '@/components/DataBackup';
+import { devTabsOn } from '@/lib/devtabs';
+import { handsFreeOn } from '@/components/os/VoiceOrb';
+
+export default function Settings() {
+  const [settings, setSettings] = useState(null);
+  const [name, setName] = useState('');
+  const [weatherLoc, setWeatherLoc] = useState('');
+  const [weatherUnit, setWeatherUnit] = useState('f');
+  const [msg, setMsg] = useState(null);
+  // Both read localStorage, which does not exist during Next's prerender.
+  // Start from each flag's documented default, then hydrate from storage on
+  // mount — so the server HTML and the first client render agree.
+  const [dev, setDev] = useState(false);
+  const [handsFree, setHandsFree] = useState(true);
+  useEffect(() => {
+    setDev(devTabsOn());
+    setHandsFree(handsFreeOn());
+  }, []);
+  const [voiceHealth, setVoiceHealth] = useState(null);
+
+  function toggleDev(on) {
+    setDev(on);
+    localStorage.setItem('hq_dev_tabs', on ? '1' : '0');
+    window.dispatchEvent(new Event('hq-devtabs')); // live sidebar update
+  }
+
+  function toggleHandsFree(on) {
+    setHandsFree(on);
+    localStorage.setItem('hq_voice_handsfree', on ? '1' : '0');
+    window.dispatchEvent(new Event('hq-handsfree')); // arms/keeps the mic live
+  }
+
+  useEffect(() => {
+    api.get('/settings').then((s) => {
+      setSettings(s);
+      setName(s.user_name || '');
+      setWeatherLoc(s.weather_location || '');
+      setWeatherUnit((s.weather_unit || 'f').toLowerCase() === 'c' ? 'c' : 'f');
+    });
+    api.get('/os/health').then(setVoiceHealth).catch(() => {});
+  }, []);
+
+  async function saveName() {
+    await api.patch('/settings', { user_name: name });
+    setMsg('Saved.');
+  }
+
+  async function saveWeather() {
+    await api.patch('/settings', { weather_location: weatherLoc.trim(), weather_unit: weatherUnit });
+    setMsg('Saved.');
+  }
+
+  if (!settings) return <Card className="text-muted-foreground">Loading…</Card>;
+
+  return (
+    <section>
+      <div className="page-head">
+        <h1 className="page-title">Settings</h1>
+        {msg && <Badge>{msg}</Badge>}
+      </div>
+
+      <div className="grid">
+        <Card>
+          <CardTitleEmber>Profile</CardTitleEmber>
+          <label className="field">
+            <span>Your name (used in greetings &amp; email templates)</span>
+            <Input value={name} onChange={(e) => setName(e.target.value)} />
+          </label>
+          <div className="form-actions">
+            <span className="spacer" />
+            <Button onClick={saveName}>Save</Button>
+          </div>
+        </Card>
+
+        <Card>
+          <CardTitleEmber>Weather</CardTitleEmber>
+          <label className="field">
+            <span>Location (city) — used for the temperature on your Today screen</span>
+            <Input
+              list="dl-locations"
+              placeholder="e.g. Chicago, London, Tokyo"
+              value={weatherLoc}
+              onChange={(e) => setWeatherLoc(e.target.value)}
+            />
+          </label>
+          <label className="field" style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 10 }}>
+            <input
+              type="checkbox"
+              checked={weatherUnit === 'c'}
+              onChange={(e) => setWeatherUnit(e.target.checked ? 'c' : 'f')}
+              style={{ width: 'auto' }}
+            />
+            <span>Use Celsius (off = Fahrenheit)</span>
+          </label>
+          <p className="muted" style={{ marginTop: 6, fontSize: 12.5 }}>
+            If your browser shares its location, HQ uses that automatically and this is just a fallback.
+            Weather is fetched from Open-Meteo — the only network call besides World news.
+          </p>
+          <div className="form-actions">
+            <span className="spacer" />
+            <Button onClick={saveWeather}>Save</Button>
+          </div>
+        </Card>
+
+        <Card>
+          <CardTitleEmber>Voice</CardTitleEmber>
+          <label className="field" style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+            <input type="checkbox" checked={handsFree} onChange={(e) => toggleHandsFree(e.target.checked)} style={{ width: 'auto' }} disabled={voiceHealth && !voiceHealth.voice} />
+            <span>Hands-free — always listen for “{voiceHealth?.wake_word || 'Jarvis'}”</span>
+          </label>
+          <p className="muted" style={{ marginTop: 6, fontSize: 12.5 }}>
+            {voiceHealth && !voiceHealth.voice
+              ? 'Voice is off in config/os.toml — enable it there first.'
+              : 'When on, the mic arms automatically on every load, so you never click — just say his name. The first time in a browser may ask for microphone permission once; after that it’s automatic. Click the floating head any time to mute.'}
+          </p>
+        </Card>
+
+        <Card>
+          <CardTitleEmber>Advanced</CardTitleEmber>
+          <label className="field" style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+            <input type="checkbox" checked={dev} onChange={(e) => toggleDev(e.target.checked)} style={{ width: 'auto' }} />
+            <span>Show developer tabs (Agent, Brain, Usage, Events) in the sidebar</span>
+          </label>
+          <p className="muted" style={{ marginTop: 6, fontSize: 12.5 }}>
+            These are backend/debug views. Jarvis is always available under OS ▸ ◆ Jarvis.
+            The routes stay reachable by URL even when hidden.
+          </p>
+        </Card>
+      </div>
+
+      <DataBackup />
+
+      <EmailTemplates />
+    </section>
+  );
+}

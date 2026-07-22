@@ -1,0 +1,54 @@
+'use client';
+
+// Modal — now a thin ember-styled wrapper over shadcn's Dialog (Radix).
+//
+// The PROP API is unchanged on purpose ({ title, onClose, children, footer,
+// wide }), so none of its five callers — Calendar, Classes, People, Resume,
+// Groups — had to change. What changed underneath is worth having:
+//
+//   • focus is trapped and restored on close (the hand-rolled one did neither)
+//   • Escape and backdrop-click are Radix's, not a window keydown listener that
+//     had to be added and removed by hand
+//   • aria-modal/labelling comes from the primitive rather than being asserted
+//
+// The look is deliberately pinned to the old .modal rules (legacy.css:622-644):
+// panel-solid surface, 1px ember border, 10px radius, the same double
+// shadow including the ember bloom, and the mono/letter-spaced title.
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogFooter,
+} from '@/components/ui/dialog';
+import { cn } from '@/lib/utils';
+
+export default function Modal({ title, onClose, children, footer, wide }) {
+  return (
+    <Dialog open onOpenChange={(next) => { if (!next) onClose(); }}>
+      <DialogContent
+        showCloseButton
+        className={cn(
+          'gap-0 rounded-[10px] border border-border bg-panel-solid p-0',
+          // the old shadow: depth + the ember bloom that makes it feel lit
+          'shadow-[0_24px_70px_rgba(0,0,0,0.6),0_0_40px_rgba(226,64,31,0.12)]',
+          wide ? 'sm:max-w-[620px]' : 'sm:max-w-[460px]'
+        )}
+      >
+        <DialogHeader className="flex-row items-center justify-between space-y-0 border-b border-border-soft px-[18px] py-[14px]">
+          <DialogTitle className="font-mono text-[15px] tracking-[0.5px] text-foreground">
+            {title}
+          </DialogTitle>
+        </DialogHeader>
+
+        <div className="px-[18px] py-4">{children}</div>
+
+        {footer && (
+          <DialogFooter className="border-t border-border-soft px-[18px] py-3 sm:justify-start">
+            {footer}
+          </DialogFooter>
+        )}
+      </DialogContent>
+    </Dialog>
+  );
+}

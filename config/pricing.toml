@@ -1,0 +1,22 @@
+# Per-model API pricing, $ per million tokens. Used to compute
+# estimated_cost_usd in os_llm_calls when the SDK doesn't report a cost.
+# Update here when Anthropic changes rates — no code change needed.
+# cache_write = 5-minute-TTL write rate (1.25x input); cache_read = 0.1x input.
+
+[models."claude-opus-4-8"]
+input = 5.00
+output = 25.00
+cache_write = 6.25
+cache_read = 0.50
+
+[models."claude-sonnet-5"]
+input = 3.00
+output = 15.00
+cache_write = 3.75
+cache_read = 0.30
+
+[models."claude-haiku-4-5"]
+input = 1.00
+output = 5.00
+cache_write = 1.25
+cache_read = 0.10

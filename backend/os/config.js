@@ -1,0 +1,336 @@
+// HQ/OS config: config/os.toml parsed once at import, deep-merged over
+// defaults so a missing file or missing key never crashes — every knob has a
+// sane default and os.toml only overrides what it names.
+//
+// A small set of "fetcher" knobs (web access, the Scout sandbox, and system
+// access) can be flipped LIVE from the Jarvis ▸ Fetchers tab — the gates read
+// getOsConfig() fresh on every turn, so mutating the in-memory config takes
+// effect immediately, and setConfigValue also persists the change to os.toml
+// (surgically, preserving comments) so it survives a restart.
+import { readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parse } from 'smol-toml';
+import { singleton } from '../runtime.js';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+// HQ_OS_CONFIG lets a test (or an alternate profile) point at a different file
+// without touching the real per-machine config.
+const tomlPath = process.env.HQ_OS_CONFIG || path.join(root, 'config', 'os.toml');
+
+const DEFAULTS = {
+  agent: {
+    // Default model for interactive (chat) turns — fast. Build Mode swaps it.
+    model: 'claude-sonnet-5',
+    // Model used while Build Mode is active ("Activate Build Protocol").
+    build_model: 'claude-opus-4-8',
+    background_model: 'claude-haiku-4-5',
+    max_tool_turns: 8,
+    max_tokens: 16000,
+    effort: 'high',
+    // Persona dials (0-100), tuned live from the Jarvis Settings tab. `wit` =
+    // how much dry humor/personality comes through; `depth` = how thorough his
+    // answers are (spoken replies still stay brief). Fed into the system prompt.
+    wit: 50,
+    depth: 50,
+    auto: {}, // tool name -> true means mutate without confirmation
+    forge: {
+      // Self-update (the update_self tool → backend/os/agent/forge.js): Jarvis
+      // editing HQ's own code. OFF by default — this is self-modification, so
+      // it is opt-in like system access. Even when on: one confirmation per
+      // update, taint wall applies, repo-confined edits, bash allowlist, git
+      // checkpoint rollback, and the change only applies if npm test is green.
+      enabled: false,
+    },
+    web: {
+      // WS2: the agent's WebSearch/WebFetch built-ins. Off by default; every
+      // use flows through the kernel's canUseTool gate (per-turn cap + domain
+      // lists) — web tools are never pre-approved. Fetched pages are treated
+      // as UNTRUSTED DATA (guardrail lives in the system prompt).
+      enabled: false,
+      max_uses_per_turn: 6, // combined searches + fetches per agent turn
+      allow_domains: [],    // non-empty = only these (and subdomains) fetchable
+      block_domains: [],    // always refused, wins over allow
+      scout_model: '',      // Scout sub-agent model (empty = the main agent model)
+    },
+    system: {
+      // System access — Jarvis reaching your actual machine (files, apps,
+      // commands). OFF by default; this is the powerful, dangerous surface, so
+      // it is opt-in and layered:
+      //   • enabled      master switch for all host/system tools
+      //   • allow_write  file writes/moves (else read-only)
+      //   • allow_exec   launching apps / running commands
+      //   • root_dirs    file tools are confined to these paths (empty = home)
+      // The KERNEL additionally forbids every system tool the moment the
+      // session has touched untrusted content (web/external) — privilege
+      // follows data provenance, not the current activity. All system tools
+      // are confirmation-gated and audited.
+      enabled: false,
+      allow_write: false,
+      allow_exec: false,
+      root_dirs: [],
+    },
+    scout: {
+      // OS-level isolation of the Scout (Phase 5 of system access). The Scout is
+      // the web-facing plane; with this on, the CLI child that parses raw web
+      // content runs under Node's Permission Model (`--permission`): it can read
+      // only its own code + the Claude login, write only the OS temp dir, and
+      // cannot spawn processes or worker threads. A fully-hijacked Scout thus has
+      // no local hands. On by default (pure hardening); flip to false as an
+      // escape hatch if a future Node/SDK change needs a wider grant.
+      // NOTE: runtime-enforced, not a kernel sandbox — see THREAT_MODEL Threat 6.
+      os_sandbox: true,
+    },
+  },
+  llm: {
+    // subscription: use the Claude Code (Max plan) login; ANTHROPIC_API_KEY is
+    // scrubbed from the agent process so nothing bills the API by accident.
+    // api: use ANTHROPIC_API_KEY (pay-as-you-go) even when a login exists.
+    prefer: 'subscription',
+  },
+  voice: {
+    enabled: false,
+    wake_word: 'jarvis',
+    persona: 'jarvis',        // jarvis | none — spoken-reply style
+    listen_window_ms: 8000,   // max wait for speech after the wake word
+    confirm_window_ms: 12000, // max wait for a yes/no after a readback
+    // Continuous conversation: after you wake him with his name, he keeps
+    // listening for follow-ups (no need to repeat the name) until you go quiet
+    // for conversation_window_ms or say a closing phrase ("that's all").
+    conversation_mode: false,
+    conversation_window_ms: 11000,
+    kws_threshold: 0.2,       // lower = more sensitive wake word
+    vad_barge_in: false,      // barge in on any speech (needs good echo cancel)
+    vad_silence_ms: 700,      // trailing silence (ms) that ends an utterance; lower = snappier, risks clipping slow speech
+    stt_threads: 2,
+    // TTS engine: 'kokoro' (Kokoro-82M via kokoro-js — higher quality, the
+    // default) or 'piper' (sherpa-onnx, lighter/faster).
+    tts_engine: 'kokoro',
+    // Kokoro voice. British English males: bm_george (default), bm_lewis,
+    // bm_daniel, bm_fable. Full list: kokoro-js VOICES / hf.co/hexgrad/Kokoro-82M.
+    kokoro_voice: 'bm_george',
+    kokoro_dtype: 'q8',       // q8 (default) | fp32 | fp16 | q4 — size/quality
+    // Piper fallback voice (when tts_engine = 'piper'), from the sherpa-onnx
+    // tts-models release. Change it, run `npm run os:models`, restart HQ.
+    tts_voice: 'en_GB-alan-medium',
+    tts_speaker: 0,           // speaker id for multi-speaker voices (vctk etc.)
+  },
+  face: {
+    // The holographic Jarvis face (Alfred head at frontend/public/models/).
+    theme: 'ember',           // the one and only look (deep HQ red)
+    model_path: '/models/alfred.obj',
+    attribution: 'Alfred Head Stylized — Robert Marzullo (CC-BY)',
+  },
+  brain: {
+    enabled: true,
+    review_threshold: 0.7,          // diffs below this go to /os/brain/review
+    retire_threshold: 0.3,          // patterns below this auto-retire
+    suppress_after_rejections: 2,   // reject a proposal this many times -> suppress
+    max_events_per_run: 500,        // cap events fed to one distillation
+    feed_forward_items: 6,          // top-k brain memories injected per agent turn
+    nightly: '23 3 * * *',          // cron for the nightly distillation
+  },
+  vault: { path: '' },
+  protocols: {
+    // Voice-activated protocols: say "Activate <name> Protocol". Content, All
+    // Ears, and Study are harmless toggles (always available). Deadman is the
+    // dangerous one — a voice-only self-destruct, OFF here until you opt in.
+    deadman: {
+      // DANGER. When enabled, the spoken phrase "Activate Deadman Protocol"
+      // followed by the confirmation passphrase "Confirm Deadman" PERMANENTLY
+      // erases your HQ data with no recovery. There is deliberately NO API,
+      // agent, or UI trigger — only the local microphone can fire it, so a
+      // hijacked agent or a forged request never can.
+      enabled: false,
+      // "data" = the data/ folder (db + all backups + logs + models),
+      // config/os.toml, and .env — every file holding your real data (app code
+      // survives, so you can rebuild). "all" = the ENTIRE hq folder, literally
+      // everything in it (source, node_modules, git history included).
+      scope: 'data',
+      confirm_window_ms: 30000, // window to speak the passphrase after arming
+    },
+    study: {
+      // Pomodoro cycle (the default): focus_minutes of studying, break_minutes
+      // off between rounds, and after `cycles` rounds a long_break_minutes
+      // break closes the set. Set pomodoro = false for one plain countdown.
+      pomodoro: true,
+      focus_minutes: 25,
+      break_minutes: 5,
+      long_break_minutes: 15,
+      cycles: 4,
+      minutes: 60, // legacy single-countdown length (pomodoro = false only)
+    },
+  },
+};
+
+function deepMerge(base, over) {
+  const out = { ...base };
+  for (const [k, v] of Object.entries(over || {})) {
+    out[k] =
+      v && typeof v === 'object' && !Array.isArray(v) && typeof base[k] === 'object'
+        ? deepMerge(base[k], v)
+        : v;
+  }
+  return out;
+}
+
+// ONE live config object for the whole process (backend/runtime.js). This
+// module gets bundled into Next's graph as well as loaded by server.js; with a
+// per-graph `let config`, setConfigValue() from the Fetchers route mutated
+// Next's copy only — the server graph (voice turns, scheduler, kernel gates
+// reached from voice) kept the stale values, including the system-access
+// gates, until restart. The singleton makes "takes effect immediately" true.
+const config = singleton('os.config', () => {
+  try {
+    return deepMerge(DEFAULTS, parse(readFileSync(tomlPath, 'utf8')));
+  } catch (e) {
+    if (e.code !== 'ENOENT') {
+      // A malformed os.toml should be loud, not silently defaulted.
+      throw new Error(`[os] config/os.toml failed to parse: ${e.message}`);
+    }
+    console.warn('[os] config/os.toml not found — using defaults (see config/os.toml.example)');
+    return deepMerge(DEFAULTS, {});
+  }
+});
+
+export function getOsConfig() {
+  return config;
+}
+
+export function isAutoTool(name) {
+  const auto = config.agent.auto || {};
+  // `all = true` trusts every MUTATE tool at once (the "full control" grant).
+  // It never reaches 'system' tools or the Forge — their gates live in a
+  // different branch of the kernel and always confirm.
+  return auto.all === true || auto[name] === true;
+}
+
+// ---- live-editable "fetcher" knobs -----------------------------------------
+
+// The ONLY settings the UI may change, an explicit allow-list — never accept an
+// arbitrary dotted path from a request. Each maps to a `[section] key` in
+// os.toml. `boolean` knobs are switches; `int` knobs are sliders (min/max).
+// `danger` marks the ones the route makes the caller confirm before ARMING
+// (arbitrary command execution).
+export const EDITABLE = {
+  'agent.web.enabled':        { type: 'boolean', section: 'agent.web',    key: 'enabled' },
+  'agent.scout.os_sandbox':   { type: 'boolean', section: 'agent.scout',  key: 'os_sandbox' },
+  'agent.system.enabled':     { type: 'boolean', section: 'agent.system', key: 'enabled' },
+  'agent.system.allow_write': { type: 'boolean', section: 'agent.system', key: 'allow_write' },
+  'agent.system.allow_exec':  { type: 'boolean', section: 'agent.system', key: 'allow_exec', danger: true },
+  'agent.wit':                { type: 'int',     section: 'agent',        key: 'wit',   min: 0, max: 100 },
+  'agent.depth':              { type: 'int',     section: 'agent',        key: 'depth', min: 0, max: 100 },
+  'voice.conversation_mode':  { type: 'boolean', section: 'voice',        key: 'conversation_mode' },
+  // Set by the first-run setup wizard; both need a restart to take full
+  // effect (voice pipeline / billing mode are wired at boot).
+  'voice.enabled':            { type: 'boolean', section: 'voice',        key: 'enabled' },
+  'llm.prefer':               { type: 'enum',    section: 'llm',          key: 'prefer', values: ['subscription', 'api'] },
+};
+
+// The current state of everything the Fetchers tab shows: the editable knobs
+// plus read-only context (roots, model, voice, vault) so the tab is complete.
+export function getEditableConfig() {
+  const c = config;
+  return {
+    web: {
+      enabled: c.agent.web.enabled,
+      max_uses_per_turn: c.agent.web.max_uses_per_turn,
+      allow_domains: c.agent.web.allow_domains || [],
+      block_domains: c.agent.web.block_domains || [],
+    },
+    scout: { os_sandbox: c.agent.scout?.os_sandbox !== false },
+    system: {
+      enabled: c.agent.system.enabled,
+      allow_write: c.agent.system.allow_write,
+      allow_exec: c.agent.system.allow_exec,
+      root_dirs: c.agent.system.root_dirs || [],
+    },
+    // persona dials (sliders)
+    style: { wit: c.agent.wit ?? 50, depth: c.agent.depth ?? 50 },
+    // voice: conversation_mode is editable; the rest is read-only context
+    voice: {
+      enabled: c.voice.enabled,
+      wake_word: c.voice.wake_word,
+      conversation_mode: c.voice.conversation_mode === true,
+    },
+    // read-only context
+    model: c.agent.model,
+    build_model: c.agent.build_model,
+    vault: Boolean(c.vault.path),
+  };
+}
+
+// Set one editable knob: validate against the allow-list, mutate the in-memory
+// config so getOsConfig() reflects it on the next turn (no restart), then
+// persist to os.toml. Throws on an unknown path or a type mismatch (BEFORE any
+// write), so a bad request can never touch the file.
+export function setConfigValue(path, value) {
+  const spec = EDITABLE[path];
+  if (!spec) throw new Error(`'${path}' is not an editable setting.`);
+  if (spec.type === 'boolean') {
+    if (typeof value !== 'boolean') throw new Error(`'${path}' must be a boolean.`);
+  } else if (spec.type === 'int') {
+    if (!Number.isInteger(value)) throw new Error(`'${path}' must be a whole number.`);
+    if (value < spec.min || value > spec.max) {
+      throw new Error(`'${path}' must be between ${spec.min} and ${spec.max}.`);
+    }
+  } else if (spec.type === 'enum') {
+    if (!spec.values.includes(value)) {
+      throw new Error(`'${path}' must be one of: ${spec.values.join(', ')}.`);
+    }
+  }
+  applyInMemory(config, path, value);
+  const literal =
+    spec.type === 'boolean' ? (value ? 'true' : 'false')
+    : spec.type === 'enum' ? `"${value}"`
+    : String(value);
+  persist(spec.section, spec.key, literal);
+  return { path, value };
+}
+
+function applyInMemory(cfg, path, value) {
+  const parts = path.split('.');
+  let node = cfg;
+  for (let i = 0; i < parts.length - 1; i++) {
+    if (typeof node[parts[i]] !== 'object' || node[parts[i]] === null) node[parts[i]] = {};
+    node = node[parts[i]];
+  }
+  node[parts[parts.length - 1]] = value;
+}
+
+function persist(section, key, literal) {
+  let text = '';
+  try { text = readFileSync(tomlPath, 'utf8'); } catch { text = ''; } // missing file -> create
+  writeFileSync(tomlPath, setTomlScalar(text, section, key, literal), 'utf8');
+}
+
+// Surgically set `key = <literal>` inside `[section]`, preserving every other
+// line, the file's comments, and any inline comment on the target line. If the
+// key is absent it's inserted under the section; if the section is absent it's
+// appended. `literal` is the already-rendered scalar (`true`/`false`/an int).
+// Pure (takes + returns text) so it's unit-testable. Scalar values only — the
+// value token is a single non-space run, which every EDITABLE knob (bool/int)
+// is; it deliberately does NOT touch array/quoted values.
+export function setTomlScalar(text, section, key, literal) {
+  const lines = text.split(/\r?\n/);
+  const isHeader = (l) => /^\s*\[[^\]]+\]\s*$/.test(l);
+  const headerName = (l) => l.trim().replace(/^\[|\]$/g, '');
+  // capture: (1) `key = `  (2) the scalar value  (3) trailing spaces + optional # comment
+  const keyRe = new RegExp(`^(\\s*${key}\\s*=\\s*)([^\\s#]+)(\\s*(?:#.*)?)$`);
+
+  let secStart = -1;
+  for (let i = 0; i < lines.length; i++) {
+    if (isHeader(lines[i]) && headerName(lines[i]) === section) { secStart = i; break; }
+  }
+  if (secStart === -1) {
+    const gap = text === '' ? '' : (text.endsWith('\n') ? '\n' : '\n\n');
+    return `${text}${gap}[${section}]\n${key} = ${literal}\n`;
+  }
+  for (let i = secStart + 1; i < lines.length; i++) {
+    if (isHeader(lines[i])) break; // hit the next section without finding the key
+    const m = lines[i].match(keyRe);
+    if (m) { lines[i] = `${m[1]}${literal}${m[3] || ''}`; return lines.join('\n'); }
+  }
+  lines.splice(secStart + 1, 0, `${key} = ${literal}`);
+  return lines.join('\n');
+}

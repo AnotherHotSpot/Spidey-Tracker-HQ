@@ -1,0 +1,60 @@
+// News pure logic: RSS parsing and the cross-feed merge (dedupe + caps).
+// The network path is deliberately untested — feeds are external.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { parseRss, mergeItems } from '../lib/news.js';
+
+const RSS = `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel>
+  <title>Feed</title>
+  <item>
+    <title><![CDATA[Summit ends with a deal &amp; a handshake]]></title>
+    <link>https://example.com/a</link>
+    <description><![CDATA[<p>Leaders <b>agreed</b> on terms.</p>]]></description>
+    <pubDate>Thu, 16 Jul 2026 09:00:00 GMT</pubDate>
+  </item>
+  <item>
+    <title>Markets steady after rate decision</title>
+    <link>https://example.com/b</link>
+    <pubDate>Thu, 16 Jul 2026 11:30:00 GMT</pubDate>
+  </item>
+  <item>
+    <title>No link, should be dropped</title>
+    <description>orphan</description>
+  </item>
+</channel></rss>`;
+
+test('parseRss extracts title/link/summary, unescapes CDATA, strips HTML', () => {
+  const items = parseRss(RSS, 'BBC');
+  assert.equal(items.length, 2);
+  assert.equal(items[0].title, 'Summit ends with a deal & a handshake');
+  assert.equal(items[0].link, 'https://example.com/a');
+  assert.equal(items[0].summary, 'Leaders agreed on terms.');
+  assert.equal(items[0].source, 'BBC');
+  assert.ok(items[0].published_at.startsWith('2026-07-16'));
+  assert.equal(items[1].summary, '');
+});
+
+test('parseRss tolerates garbage', () => {
+  assert.deepEqual(parseRss('<html>not a feed</html>', 'X'), []);
+  assert.deepEqual(parseRss('', 'X'), []);
+});
+
+test('mergeItems dedupes near-identical titles and sorts newest first', () => {
+  const mk = (title, source, ts) => ({ title, source, link: `https://x/${ts}`, summary: '', published_at: null, ts });
+  const merged = mergeItems([
+    [mk('Big storm hits the coast', 'BBC', 100)],
+    [mk('Big storm hits the coast!', 'NPR', 200), mk('Elections called early', 'NPR', 50)],
+  ]);
+  assert.equal(merged.length, 2);
+  assert.equal(merged[0].ts, 200); // newest kept, duplicate (ts 100) dropped
+  assert.equal(merged[1].title, 'Elections called early');
+});
+
+test('mergeItems caps one source from flooding', () => {
+  const many = Array.from({ length: 20 }, (_, i) => ({
+    title: `Story number ${i}`, source: 'BBC', link: `https://x/${i}`, summary: '', published_at: null, ts: i,
+  }));
+  const merged = mergeItems([many]);
+  assert.ok(merged.length <= 8, `per-source cap held (${merged.length})`);
+});
