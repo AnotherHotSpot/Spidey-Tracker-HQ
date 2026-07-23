@@ -126,7 +126,19 @@
 .jarvis-mic.on { color: #2a0d05; background: #ff8a3c; border-color: #ff8a3c; box-shadow: 0 0 16px rgba(255, 138, 60, 0.5); }
 .jarvis-mic:disabled { opacity: 0.5; cursor: default; }
 
-.jarvis-attrib { position: absolute; bottom: 8px; right: 12px; font-size: 10px; color: #6b4433; }
+.jarvis-attrib {
+  position: absolute; bottom: 8px; right: 12px;
+  display: flex; align-items: center; gap: 10px;
+  font-size: 10px; color: #6b4433;
+}
+.jarvis-facebtn {
+  font-family: inherit; font-size: 10px; letter-spacing: 0.08em;
+  color: #8a5a40; background: rgba(255, 106, 58, 0.06);
+  border: 1px solid rgba(255, 130, 80, 0.22); border-radius: 6px;
+  padding: 3px 8px; cursor: pointer;
+}
+.jarvis-facebtn:hover { color: #d9925f; border-color: rgba(255, 130, 80, 0.5); }
+.jarvis-facebtn:disabled { opacity: 0.5; cursor: default; }
 
 /* Protocol dock — top-right, mirrors the exit corner. Toggle opens the panel. */
 .jarvis-protocols { position: absolute; top: 16px; right: 16px; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }

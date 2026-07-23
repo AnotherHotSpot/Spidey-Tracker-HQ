@@ -20,13 +20,43 @@ export default function Jarvis() {
   const v = useJarvisVoice();
   const [text, setText] = useState('');
   const [attribution, setAttribution] = useState('');
+  const [face, setFace] = useState(null); // { custom, file } from /os/setup
+  const [faceBusy, setFaceBusy] = useState(false);
+  const fileRef = useRef(null);
   const autoArmed = useRef(false);
 
   useEffect(() => {
     api.get('/os/health').then((h) => {
       if (h.face_attribution) setAttribution(h.face_attribution);
     }).catch(() => {});
+    api.get('/os/setup').then((s) => setFace(s.face)).catch(() => {});
   }, []);
+
+  // Swap the 3D head from right here: upload installs the model (served live),
+  // then a reload lets the renderer probe it. Same endpoint the wizard uses.
+  async function uploadFace(f) {
+    if (!f) return;
+    setFaceBusy(true);
+    try {
+      const form = new FormData();
+      form.append('model', f);
+      const res = await fetch('/api/os/setup/face', { method: 'POST', body: form });
+      if (!res.ok) throw new Error((await res.json()).error || 'upload failed');
+      window.location.reload();
+    } catch (e) {
+      setFaceBusy(false);
+      alert(String(e.message || e));
+    }
+  }
+  async function removeFace() {
+    setFaceBusy(true);
+    try {
+      await fetch('/api/os/setup/face', { method: 'DELETE' });
+      window.location.reload();
+    } catch {
+      setFaceBusy(false);
+    }
+  }
 
   // Hands-free: auto-arm the mic once voice is available so he's listening for
   // his name here too (same preference as the corner orb). Runs once.
@@ -95,7 +125,34 @@ export default function Jarvis() {
           </form>
         </div>
 
-        {attribution && <div className="jarvis-attrib">{attribution}</div>}
+        <div className="jarvis-attrib">
+          <input
+            ref={fileRef}
+            type="file"
+            accept=".glb,.gltf,.obj"
+            style={{ display: 'none' }}
+            onChange={(e) => uploadFace(e.target.files?.[0])}
+          />
+          <button
+            className="jarvis-facebtn"
+            disabled={faceBusy}
+            title="Use your own 3D head (.glb / .gltf / .obj, up to 200 MB)"
+            onClick={() => fileRef.current?.click()}
+          >
+            {faceBusy ? 'installing…' : '⬆ 3d model'}
+          </button>
+          {face?.custom && (
+            <button
+              className="jarvis-facebtn"
+              disabled={faceBusy}
+              title={`Remove ${face.file} — back to the built-in sculpt`}
+              onClick={removeFace}
+            >
+              ✕ reset face
+            </button>
+          )}
+          {attribution && <span>{attribution}</span>}
+        </div>
       </div>
     </div>
   );
