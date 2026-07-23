@@ -28,6 +28,7 @@ settings the normal UI uses:
 | Weather location + unit | `weather_location`, `weather_unit` settings | Settings |
 | Sample data | Runs the seeder (fictional classes/tasks/habits/budget) | `npm run reset` wipes everything |
 | Jarvis | `[llm] prefer` in `config/os.toml`; an API key (if you chose one) goes into `.env` | Jarvis ▸ Settings / the files themselves |
+| Jarvis's face | Saves an uploaded `.glb`/`.gltf`/`.obj` head as `frontend/public/models/alfred.<ext>` (served live — no rebuild) | Replace or delete that file; see `frontend/public/models/README.md` |
 | Voice models | Downloads ~600 MB of local speech models into `data/os/models/`, then sets `[voice] enabled = true` | `config/os.toml` |
 
 Skipping every step is fine — HQ runs with defaults ("there" as your name, no

@@ -10,7 +10,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { api } from '@/lib/api';
 
-const STEPS = ['welcome', 'profile', 'sample', 'jarvis', 'voice', 'done'];
+const STEPS = ['welcome', 'profile', 'sample', 'jarvis', 'face', 'voice', 'done'];
 
 export default function Setup() {
   const [step, setStep] = useState('welcome');
@@ -84,6 +84,25 @@ export default function Setup() {
   };
 
   const submitKey = () => act({ action: 'jarvis', mode: 'api', api_key: apiKey }, () => go(1));
+
+  // Custom face model upload — multipart, so it goes around the JSON api helper.
+  async function uploadFace(file) {
+    if (!file) return;
+    setBusy(true);
+    setError('');
+    try {
+      const form = new FormData();
+      form.append('model', file);
+      const res = await fetch('/api/os/setup/face', { method: 'POST', body: form });
+      const out = await res.json();
+      if (!res.ok) throw new Error(out.error || `${res.status} upload failed`);
+      const s = await api.get('/os/setup');
+      setSt(s);
+    } catch (e) {
+      setError(String(e.message || e));
+    }
+    setBusy(false);
+  }
 
   const finish = () => act({ action: 'complete' }, () => window.location.replace('/'));
 
@@ -195,6 +214,51 @@ export default function Setup() {
                 </div>
               </>
             )}
+          </>
+        )}
+
+        {step === 'face' && (
+          <>
+            <h1 className="page-title">Jarvis's face</h1>
+            <p className="setup-sub">
+              Jarvis appears at <code>/jarvis</code> as a holographic 3D head that glows
+              and animates while he speaks. A sculpted head is built in — or bring your
+              own <code>.glb</code>, <code>.gltf</code>, or <code>.obj</code> model and
+              it becomes the face. You can swap it any time by replacing the file in
+              <code> frontend/public/models/</code>.
+            </p>
+            {st?.face?.custom ? (
+              <p className="setup-sub ok">✓ Custom face installed ({st.face.file}) — Jarvis will wear it.</p>
+            ) : (
+              <label className="setup-choice setup-upload">
+                <strong>Upload a 3D head model</strong>
+                <span>.glb / .gltf / .obj, up to 200 MB. Tip: the free CC-BY “Alfred Head Stylized” on Sketchfab fits perfectly — see frontend/public/models/README.md.</span>
+                <input
+                  type="file"
+                  accept=".glb,.gltf,.obj"
+                  style={{ display: 'none' }}
+                  onChange={(e) => uploadFace(e.target.files?.[0])}
+                />
+              </label>
+            )}
+            <div className="setup-actions">
+              {st?.face?.custom && (
+                <Button
+                  variant="ghost"
+                  disabled={busy}
+                  onClick={async () => {
+                    setBusy(true);
+                    try { await fetch('/api/os/setup/face', { method: 'DELETE' }); setSt(await api.get('/os/setup')); } catch {}
+                    setBusy(false);
+                  }}
+                >
+                  Remove — use the built-in face
+                </Button>
+              )}
+              <Button disabled={busy} onClick={() => go(1)}>
+                {st?.face?.custom ? 'Continue' : 'Keep the built-in face'}
+              </Button>
+            </div>
           </>
         )}
 

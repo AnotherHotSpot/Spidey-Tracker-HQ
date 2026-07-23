@@ -22,6 +22,7 @@ import { getSetting, setSetting } from '@/backend/db';
 import { setConfigValue } from '@/backend/os/config';
 import { llmConfigured, billingMode } from '@/backend/os/llm/client';
 import { MODELS, MODELS_DIR } from '@/backend/os/voice/download-models.mjs';
+import { faceStatus } from '@/backend/lib/face-model';
 import { singleton } from '@/backend/runtime';
 import { jsonControlPlane, err, body } from '@/lib/http';
 
@@ -62,6 +63,7 @@ function status() {
       error: dl.error,
       log: dl.log.slice(-12),
     },
+    face: faceStatus(),
   };
 }
 

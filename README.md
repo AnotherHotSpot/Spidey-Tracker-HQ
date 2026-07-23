@@ -41,7 +41,10 @@ installs dependencies, builds, and opens the app. On first launch HQ shows a
 4. **Jarvis (optional)** — enable the AI agent with your Claude subscription
    (via a Claude Code login) or an Anthropic API key — or skip it and HQ stays
    fully offline.
-5. **Voice (optional)** — one-time ~600 MB download of fully local speech
+5. **Jarvis's face (optional)** — upload your own 3D head model
+   (`.glb`/`.gltf`/`.obj`) for the holographic face, or keep the built-in
+   sculpt.
+6. **Voice (optional)** — one-time ~600 MB download of fully local speech
    models (wake word, STT, TTS). Skip for text-only chat.
 
 Every step is skippable and everything can be changed later in Settings.
