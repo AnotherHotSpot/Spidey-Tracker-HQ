@@ -1,6 +1,10 @@
 # dependencies
 node_modules/
 
+# portable Node + launcher dropped by install.sh / install.ps1
+.node/
+.launcher/
+
 # Next.js build output + caches
 .next/
 next-env.d.ts

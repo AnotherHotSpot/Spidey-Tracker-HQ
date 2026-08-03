@@ -1,6 +1,6 @@
 {
   "name": "hq",
-  "version": "0.73.1",
+  "version": "0.74.0",
   "private": true,
   "type": "module",
   "description": "HQ — local-first single-user life manager (classes, calendar, budget, attendance, Gmail/Calendar sync)",

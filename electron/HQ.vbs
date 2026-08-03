@@ -8,6 +8,13 @@ root = fso.GetParentFolderName(scriptDir)                     ' ...\hq
 Set sh = CreateObject("WScript.Shell")
 sh.CurrentDirectory = root
 
+' If install.ps1 dropped a portable Node into ...\hq\.node, put it first on
+' PATH so Electron's backend spawn finds it (machines without system Node).
+If fso.FolderExists(root & "\.node") Then
+  Set env = sh.Environment("PROCESS")
+  env("PATH") = root & "\.node;" & env("PATH")
+End If
+
 electron = root & "\node_modules\.bin\electron.cmd"
 If Not fso.FileExists(electron) Then
   MsgBox "HQ isn't installed yet. Open a terminal in:" & vbCrLf & root & _

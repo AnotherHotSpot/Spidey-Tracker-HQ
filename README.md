@@ -8,30 +8,32 @@ accounts, no telemetry.**
 
 Dark **ember** theme with animated embers. Ships as a native desktop app.
 
-## Requirements
+## Install — one line, that's it
 
-- **Node.js 22.5+** (24 LTS recommended — HQ uses the built-in `node:sqlite`).
-- That's it: no Python, no C/C++ build tools, no database server.
+Nothing to pre-install: no Git, no Node.js, no questions to answer.
 
-## Quick start
-
-**Windows**
-```powershell
-git clone <this-repo> hq
-cd hq
-powershell -ExecutionPolicy Bypass -File setup.ps1
-```
-
-**macOS / Linux**
+**macOS** — paste into Terminal (⌘-Space, type "Terminal"):
 ```bash
-git clone <this-repo> hq
-cd hq
-./setup.sh
+/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/AnotherHotSpot/Agentic-OSHQ/main/install.sh)"
 ```
 
-The script checks Node (offers to install it via winget/Homebrew if missing),
-installs dependencies, builds, and opens the app. On first launch HQ shows a
-**setup wizard** right in the window:
+**Windows** — paste into PowerShell (right-click Start → "Terminal"):
+```powershell
+irm https://raw.githubusercontent.com/AnotherHotSpot/Agentic-OSHQ/main/install.ps1 | iex
+```
+
+The installer downloads HQ into a single folder (`~/HQ` on macOS/Linux,
+`%USERPROFILE%\HQ` on Windows), brings along a private copy of Node.js if your
+machine doesn't have one, builds the app, and opens it. From then on HQ is just
+an app you double-click: **HQ** in ~/Applications on macOS (⌘-Space and type
+HQ), the **HQ** shortcut on your Desktop on Windows, an app-menu entry on
+Linux.
+
+Re-running the same line later **updates** HQ in place — your data is never
+touched. To uninstall, delete the HQ folder and the launcher; nothing else on
+the machine was changed.
+
+On first launch HQ shows a **setup wizard** right in the window:
 
 1. **Your name** — used in greetings and email templates.
 2. **Weather location** — a city for the Today-header weather widget, or leave
@@ -49,8 +51,20 @@ installs dependencies, builds, and opens the app. On first launch HQ shows a
 
 Every step is skippable and everything can be changed later in Settings.
 
-Prefer the manual route? `npm install && npm run app` does the same thing —
-the wizard still greets you on first launch.
+### Manual / developer setup
+
+If you'd rather clone it yourself, the only requirement is **Node.js 22.5+**
+(24 LTS recommended — HQ uses the built-in `node:sqlite`; no Python, no C/C++
+build tools, no database server):
+
+```bash
+git clone https://github.com/AnotherHotSpot/Agentic-OSHQ.git hq
+cd hq
+./setup.sh        # Windows: powershell -ExecutionPolicy Bypass -File setup.ps1
+```
+
+Or just `npm install && npm run app` — the wizard still greets you on first
+launch.
 
 ### Day-to-day commands
 
