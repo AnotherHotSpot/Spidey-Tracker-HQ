@@ -10,6 +10,39 @@
 #   full cost ledger semantics).
 prefer = "subscription"
 
+[llm.fallback]
+# Second lane to a NON-Claude model — any OpenAI-compatible endpoint.
+# Presets: ollama (local, keyless, http://127.0.0.1:11434/v1, default model
+# "granite4.1:8b"), openai (OPENAI_API_KEY in .env, "gpt-4o-mini"), gemini
+# (GEMINI_API_KEY in .env, "gemini-2.5-flash"), or custom (set base_url +
+# model yourself — LM Studio, llama.cpp, vLLM all speak this protocol).
+# mode = "auto"  -> used ONLY when Claude is unavailable (no login / network down)
+# mode = "force" -> EVERY turn runs on the fallback provider instead
+# Tools/confirmation gates/ledger all still apply; the Scout and the Forge
+# stay Claude-only. Uncomment model/base_url/api_key_env to override presets.
+#
+# ENABLED by default in this distribution: no Claude subscription? Install
+# Ollama (https://ollama.com), run `ollama pull granite4.1:8b`, and Jarvis
+# runs fully local — no cloud, no account, no key. With a Claude login this
+# lane never fires (mode = "auto").
+enabled = true
+mode = "auto"
+provider = "ollama"
+# model = "granite4.1:8b"
+# For reasoning models (e.g. qwen3.5): "none" disables thinking — REQUIRED
+# for responsive replies on Ollama; empty = field not sent. Non-thinking
+# tool-callers (granite4.1) don't need it.
+# reasoning_effort = "none"
+# base_url = ""
+# api_key_env = ""
+# Domain expertise for the LOCAL model (backend/os/llm/expertise.js): when a
+# turn looks like cybersecurity / health / daily-life, a rule block for that
+# domain is appended to its system prompt — expert method plus the hard limits
+# a small model needs (no invented CVE IDs, no diagnoses or dosing, no
+# answering about your data without reading it first). On by default; the
+# Claude lane never gets it. Set false to send the bare prompt.
+# expertise = true
+
 [agent]
 # Model for interactive agent turns. See config/pricing.toml (Phase 2) for rates.
 model = "claude-opus-4-8"

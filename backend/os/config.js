@@ -87,6 +87,36 @@ const DEFAULTS = {
     // scrubbed from the agent process so nothing bills the API by accident.
     // api: use ANTHROPIC_API_KEY (pay-as-you-go) even when a login exists.
     prefer: 'subscription',
+    fallback: {
+      // The second lane (backend/os/llm/fallback.js): any OpenAI-compatible
+      // endpoint — Ollama (local), ChatGPT, Gemini's compat path, or a custom
+      // base_url. Keys live in hq/.env under the env var the provider preset
+      // names (api_key_env overrides it).
+      //
+      // ENABLED by default in this distribution, in mode "auto": with a Claude
+      // login (or API key) Jarvis runs on Claude exactly as before and this
+      // lane never fires; without one, HQ tries a local Ollama at
+      // 127.0.0.1:11434 so Jarvis still works with no subscription and no
+      // cloud — install Ollama and `ollama pull granite4.1:8b` (or set
+      // `model`). Local and keyless; enabling this adds no external calls.
+      enabled: true,
+      mode: 'auto',       // auto = only when Claude is unavailable | force = every turn
+      provider: 'ollama', // ollama | openai | gemini | custom
+      model: '',          // empty = the provider preset's default model
+      base_url: '',       // override the preset (required for provider = "custom")
+      api_key_env: '',    // override the preset's key env var name
+      // For reasoning models: sent as OpenAI-style reasoning_effort when set.
+      // "none" turns thinking OFF (required for qwen3.5 on Ollama to be
+      // responsive); empty = don't send the field.
+      reasoning_effort: '',
+      // Domain expertise (backend/os/llm/expertise.js): appends a security /
+      // health / daily-life rule block to the local model's system prompt when
+      // the turn matches that domain. This is the scaffolding a small local
+      // model needs and a frontier model does not — it is what stops it
+      // inventing CVE IDs, stating drug doses, or answering about the user's
+      // own data without reading it. On by default; local lane only.
+      expertise: true,
+    },
   },
   voice: {
     enabled: false,
@@ -225,6 +255,10 @@ export const EDITABLE = {
   // effect (voice pipeline / billing mode are wired at boot).
   'voice.enabled':            { type: 'boolean', section: 'voice',        key: 'enabled' },
   'llm.prefer':               { type: 'enum',    section: 'llm',          key: 'prefer', values: ['subscription', 'api'] },
+  // The wizard's "local model" choice writes the RAM-sized Ollama tag here so
+  // the fallback lane and what `ollama pull` fetched can never disagree.
+  // Single token only (model tags have no spaces) — setTomlScalar's contract.
+  'llm.fallback.model':       { type: 'string',  section: 'llm.fallback', key: 'model', pattern: /^[\w.:-]+$/ },
 };
 
 // The current state of everything the Fetchers tab shows: the editable knobs
@@ -278,11 +312,15 @@ export function setConfigValue(path, value) {
     if (!spec.values.includes(value)) {
       throw new Error(`'${path}' must be one of: ${spec.values.join(', ')}.`);
     }
+  } else if (spec.type === 'string') {
+    if (typeof value !== 'string' || !spec.pattern.test(value)) {
+      throw new Error(`'${path}' must be a plain token (letters, digits, . : - _).`);
+    }
   }
   applyInMemory(config, path, value);
   const literal =
     spec.type === 'boolean' ? (value ? 'true' : 'false')
-    : spec.type === 'enum' ? `"${value}"`
+    : spec.type === 'enum' || spec.type === 'string' ? `"${value}"`
     : String(value);
   persist(spec.section, spec.key, literal);
   return { path, value };

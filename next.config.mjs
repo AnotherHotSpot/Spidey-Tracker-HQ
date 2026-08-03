@@ -25,6 +25,15 @@ const nextConfig = {
     'mammoth',
   ],
 
+  // NOTE: maplibre-gl must NOT go in transpilePackages.
+  //
+  // Upstream's next.config.ts lists it, but doing that here makes Turbopack
+  // descend into maplibre's worker bootstrap, which builds its worker from a
+  // Blob containing `new URL(e, import.meta.url)`. That is deliberately dynamic
+  // and unresolvable at build time, so the build dies with
+  // "Module not found: Can't resolve <dynamic>". Left alone, the package's own
+  // prebuilt ESM is used as-is and the worker resolves at runtime.
+
   // The sidebar prints the running version (was `import pkg from package.json`
   // in the old Layout.jsx — which dragged package.json into the client bundle).
   env: { HQ_VERSION: version },

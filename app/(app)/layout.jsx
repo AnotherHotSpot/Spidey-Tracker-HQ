@@ -66,6 +66,16 @@ const NAV_GROUPS = [
     ],
   },
   {
+    // OSIRIS lives in its own group rather than under Life or Media. It is not
+    // a personal-life tab: /map is your own pins and /scanner is the
+    // Broadcastify radio, both local and both untouched by this. OSIRIS is the
+    // global OSINT console — different job, different group.
+    id: 'intel', label: 'Intel',
+    items: [
+      { to: '/osiris', label: '◆ OSIRIS' },
+    ],
+  },
+  {
     id: 'media', label: 'Media',
     items: [
       { to: '/scanner', label: 'Scanner' },

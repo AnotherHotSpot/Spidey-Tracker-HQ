@@ -36,14 +36,16 @@ export default function Setup() {
     return () => clearInterval(pollRef.current);
   }, []);
 
-  // While the voice-model download runs, poll for progress.
+  // While the voice-model download or the local-model (Ollama) pull runs,
+  // poll for progress.
   useEffect(() => {
-    if (st?.models?.running && !pollRef.current) {
+    const active = st?.models?.running || st?.ollama?.pulling;
+    if (active && !pollRef.current) {
       pollRef.current = setInterval(() => {
         api.get('/os/setup').then(setSt).catch(() => {});
       }, 1500);
     }
-    if (st && !st.models.running && pollRef.current) {
+    if (st && !active && pollRef.current) {
       clearInterval(pollRef.current);
       pollRef.current = null;
     }
@@ -80,7 +82,8 @@ export default function Setup() {
   const chooseJarvis = (mode) => {
     setJarvisMode(mode);
     if (mode === 'api') return; // wait for the key
-    act({ action: 'jarvis', mode }, () => (mode === 'skip' ? setStep('done') : go(1)));
+    // 'local' stays on this step to show the model download it just kicked off.
+    act({ action: 'jarvis', mode }, () => (mode === 'skip' ? setStep('done') : mode !== 'local' && go(1)));
   };
 
   const submitKey = () => act({ action: 'jarvis', mode: 'api', api_key: apiKey }, () => go(1));
@@ -174,10 +177,11 @@ export default function Setup() {
             <h1 className="page-title">Jarvis — the voice agent</h1>
             <p className="setup-sub">
               Jarvis is HQ's optional AI agent (chat + voice): it can manage your
-              calendar, tasks, budget and more. It's the one feature that talks to an
-              external service — Anthropic's Claude. Skip it and HQ stays 100% offline.
+              calendar, tasks, budget and more. Run it on Anthropic's Claude (the
+              one cloud service HQ can talk to), or on a free local model so it
+              never leaves your machine — or skip it entirely.
             </p>
-            {jarvisMode !== 'api' && (
+            {jarvisMode !== 'api' && jarvisMode !== 'local' && (
               <div className="setup-choices">
                 <button className="setup-choice" onClick={() => chooseJarvis('subscription')}>
                   <strong>Use my Claude subscription</strong>
@@ -193,11 +197,57 @@ export default function Setup() {
                   <strong>Use an Anthropic API key</strong>
                   <span>Pay-as-you-go billing with a key from console.anthropic.com.</span>
                 </button>
+                <button className="setup-choice" onClick={() => chooseJarvis('local')}>
+                  <strong>Use a free local model (Ollama)</strong>
+                  <span>
+                    No subscription, no account, nothing leaves your machine. Install
+                    Ollama from ollama.com, then run <code>ollama pull granite4.1:8b</code> in
+                    a terminal — Jarvis uses it automatically. (A Claude login, if you
+                    ever add one, takes over seamlessly.)
+                  </span>
+                </button>
                 <button className="setup-choice" onClick={() => chooseJarvis('skip')}>
                   <strong>Skip Jarvis</strong>
                   <span>Keep HQ fully offline. Enable it later in Jarvis ▸ Settings.</span>
                 </button>
               </div>
+            )}
+            {jarvisMode === 'local' && (
+              <>
+                {!st?.ollama?.installed && (
+                  <p className="setup-sub">
+                    Ollama isn't installed yet. Grab it from <strong>ollama.com/download</strong>,
+                    open it once, then press <em>Check again</em> — the right model for this
+                    machine (<code>{st?.ollama?.model}</code>) downloads automatically. Or
+                    continue now and set it up later; Jarvis will explain what's missing.
+                  </p>
+                )}
+                {st?.ollama?.installed && (st?.ollama?.model_present || st?.ollama?.pulled) && (
+                  <p className="setup-sub ok">
+                    ✓ Local model <code>{st?.ollama?.model}</code> is ready — Jarvis uses it
+                    whenever a Claude login isn't present.
+                  </p>
+                )}
+                {st?.ollama?.installed && st?.ollama?.pulling && (
+                  <>
+                    <p className="setup-sub">
+                      Downloading <code>{st?.ollama?.model}</code> — sized to this machine's
+                      memory. It runs in the background; you can keep going.
+                    </p>
+                    <div className="setup-log">
+                      {(st?.ollama?.log || []).map((l, i) => <div key={i}>{l}</div>)}
+                    </div>
+                  </>
+                )}
+                {st?.ollama?.pull_error && <p className="setup-error">{st.ollama.pull_error}</p>}
+                <div className="setup-actions">
+                  <Button variant="ghost" onClick={() => setJarvisMode(null)}>Back</Button>
+                  {!st?.ollama?.installed && (
+                    <Button variant="ghost" disabled={busy} onClick={() => chooseJarvis('local')}>Check again</Button>
+                  )}
+                  <Button disabled={busy} onClick={() => go(1)}>Continue</Button>
+                </div>
+              </>
             )}
             {jarvisMode === 'api' && (
               <>

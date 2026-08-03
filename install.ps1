@@ -87,6 +87,39 @@ try {
     npm run build
     if ($LASTEXITCODE -ne 0) { Write-Host '  Build failed - see output above.' -ForegroundColor Red; exit 1 }
 
+    # --------------------------------------------------------- local model --
+    # If this machine has no Claude Code login, Jarvis will run on a local
+    # Ollama model (free, offline). Best effort; the setup wizard is the backstop.
+    $claudeCreds = Join-Path $env:USERPROFILE '.claude\.credentials.json'
+    if (-not (Test-Path $claudeCreds)) {
+        try {
+            $cmd = Get-Command ollama -ErrorAction SilentlyContinue
+            $ollamaExe = if ($cmd) { $cmd.Source } else { Join-Path $env:LOCALAPPDATA 'Programs\Ollama\ollama.exe' }
+            if (-not (Test-Path $ollamaExe)) {
+                $winget = Get-Command winget -ErrorAction SilentlyContinue
+                if ($winget) {
+                    Write-Host '  No Claude login found - installing Ollama (free local brain for Jarvis)...'
+                    winget install -e --id Ollama.Ollama --silent --accept-package-agreements --accept-source-agreements
+                } else {
+                    Write-Host '  Tip: install Ollama from https://ollama.com and Jarvis runs free + fully local.'
+                }
+            }
+            if (Test-Path $ollamaExe) {
+                $memGB = [math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB)
+                if ($memGB -ge 12) {
+                    $tags = (& $ollamaExe list) 2>$null
+                    if (-not ($tags | Select-String '^granite4\.1:8b')) {
+                        try { Start-Process $ollamaExe -ArgumentList 'serve' -WindowStyle Hidden -ErrorAction Stop; Start-Sleep 3 } catch {}
+                        Write-Host '  Downloading Jarvis local model (granite4.1:8b, ~5 GB) in the background...'
+                        Start-Process $ollamaExe -ArgumentList 'pull','granite4.1:8b' -WindowStyle Hidden
+                    }
+                } else {
+                    Write-Host '  Under 12 GB RAM - the setup wizard will fetch a smaller local model instead.'
+                }
+            }
+        } catch { Write-Host "  (Ollama setup skipped: $($_.Exception.Message))" }
+    }
+
     # ------------------------------------------------------------ shortcut --
     node electron\make-icon.mjs
     powershell -NoProfile -ExecutionPolicy Bypass -File electron\make-shortcut.ps1

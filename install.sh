@@ -23,13 +23,28 @@ MIN_MINOR=5
 echo ""
 echo "  HQ installer"
 echo "  ------------"
+
+# If this script is being run from inside a git clone (./install.sh) rather
+# than piped from curl, install THAT checkout in place — no re-download.
+SKIP_DOWNLOAD=0
+if [ -n "${BASH_SOURCE[0]:-}" ] && [ -f "${BASH_SOURCE[0]}" ]; then
+  script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  if [ -f "$script_dir/package.json" ] && grep -q '"name": "hq"' "$script_dir/package.json"; then
+    HQ_DIR="$script_dir"
+    SKIP_DOWNLOAD=1
+  fi
+fi
 echo "  Installing to: $HQ_DIR"
 
 # ---------------------------------------------------------------- download --
-echo "  Downloading HQ..."
-mkdir -p "$HQ_DIR"
-curl -fsSL "https://codeload.github.com/$REPO/tar.gz/refs/heads/$BRANCH" \
-  | tar -xz --strip-components=1 -C "$HQ_DIR"
+if [ "$SKIP_DOWNLOAD" = "1" ]; then
+  echo "  Using this checkout (skipping download)."
+else
+  echo "  Downloading HQ..."
+  mkdir -p "$HQ_DIR"
+  curl -fsSL "https://codeload.github.com/$REPO/tar.gz/refs/heads/$BRANCH" \
+    | tar -xz --strip-components=1 -C "$HQ_DIR"
+fi
 
 # -------------------------------------------------------------------- node --
 # Use the system Node if it's 22.5+; otherwise fetch a portable Node 24 LTS
@@ -82,6 +97,46 @@ npm install --no-audit --no-fund --loglevel=error
 
 echo "  Building HQ..."
 npm run build
+
+# ------------------------------------------------------------- local model --
+# If this machine has no Claude Code login, Jarvis will run on a local Ollama
+# model (free, offline). Best effort: install Ollama where we cleanly can and
+# pre-download the default model on machines with the memory for it. Every
+# failure here is non-fatal — the in-app setup wizard covers the same ground.
+if [ ! -f "$HOME/.claude/.credentials.json" ]; then
+  (
+    set +e
+    if ! command -v ollama >/dev/null 2>&1; then
+      if [ "$(uname -s)" = "Darwin" ]; then
+        if command -v brew >/dev/null 2>&1; then
+          echo "  No Claude login found — installing Ollama (free local brain for Jarvis)..."
+          brew install --quiet ollama && brew services start ollama >/dev/null 2>&1
+        else
+          echo "  Tip: install Ollama from https://ollama.com and Jarvis runs free + fully local."
+        fi
+      else
+        echo "  No Claude login found — installing Ollama (free local brain for Jarvis)..."
+        curl -fsSL https://ollama.com/install.sh | sh
+      fi
+    fi
+    if command -v ollama >/dev/null 2>&1; then
+      ollama list >/dev/null 2>&1 || { (nohup ollama serve >/dev/null 2>&1 &) ; sleep 3; }
+      if [ "$(uname -s)" = "Darwin" ]; then
+        mem_gb=$(( $(sysctl -n hw.memsize 2>/dev/null || echo 0) / 1073741824 ))
+      else
+        mem_gb=$(( $(awk '/MemTotal/ {print $2}' /proc/meminfo 2>/dev/null || echo 0) / 1048576 ))
+      fi
+      if [ "$mem_gb" -ge 12 ]; then
+        if ! ollama list 2>/dev/null | grep -q '^granite4.1:8b'; then
+          echo "  Downloading Jarvis's local model (granite4.1:8b, ~5 GB) in the background..."
+          (nohup ollama pull granite4.1:8b >/dev/null 2>&1 &)
+        fi
+      else
+        echo "  Under 12 GB RAM — the setup wizard will fetch a smaller local model instead."
+      fi
+    fi
+  ) || true
+fi
 
 # ---------------------------------------------------------------- launcher --
 # A tiny wrapper script both launchers share. GUI-launched apps get a minimal

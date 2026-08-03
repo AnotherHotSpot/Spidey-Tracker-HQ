@@ -8,6 +8,7 @@ node_modules/
 # Next.js build output + caches
 .next/
 next-env.d.ts
+*.tsbuildinfo
 
 # local data — NEVER commit
 *.db

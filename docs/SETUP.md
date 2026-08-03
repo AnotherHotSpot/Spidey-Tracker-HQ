@@ -11,7 +11,7 @@ and troubleshooting.
 | --- | --- | --- |
 | Node.js 22.5+ (24 LTS recommended) | **Yes** | Runs everything — server, UI build, SQLite (built into Node). |
 | Git | Only to clone | You can also download the repo as a ZIP. |
-| A Claude subscription **or** Anthropic API key | Only for Jarvis | The optional AI agent. Skip it and HQ is 100% offline. |
+| A Claude subscription **or** Anthropic API key **or** [Ollama](https://ollama.com) | Only for Jarvis | The optional AI agent. With Ollama it runs free and fully local; skip all three and HQ is 100% offline. |
 | An Apple Developer account | Only for Apple Music | The Music tab's full library player. Embeds work without it. |
 
 Nothing else: no Python, no compilers, no database server, no Docker.
@@ -27,14 +27,14 @@ settings the normal UI uses:
 | Your name | `user_name` setting (greetings, `{my_name}` in email templates) | Settings |
 | Weather location + unit | `weather_location`, `weather_unit` settings | Settings |
 | Sample data | Runs the seeder (fictional classes/tasks/habits/budget) | `npm run reset` wipes everything |
-| Jarvis | `[llm] prefer` in `config/os.toml`; an API key (if you chose one) goes into `.env` | Jarvis ▸ Settings / the files themselves |
+| Jarvis | `[llm] prefer` in `config/os.toml`; an API key (if you chose one) goes into `.env`; the **local model** choice sizes an Ollama model to your RAM, starts downloading it, and records the tag in `[llm.fallback] model` | Jarvis ▸ Settings / the files themselves |
 | Jarvis's face | Saves an uploaded `.glb`/`.gltf`/`.obj` head as `frontend/public/models/alfred.<ext>` (served live — no rebuild) | Replace or delete that file; see `frontend/public/models/README.md` |
 | Voice models | Downloads ~600 MB of local speech models into `data/os/models/`, then sets `[voice] enabled = true` | `config/os.toml` |
 
 Skipping every step is fine — HQ runs with defaults ("there" as your name, no
 weather location, empty dashboard, no agent, no voice).
 
-## Jarvis: the two auth modes
+## Jarvis: the three auth modes
 
 - **Claude subscription (default):** install [Claude Code](https://claude.com/claude-code),
   run `claude` once in any terminal, and sign in with your Claude account.
@@ -43,6 +43,14 @@ weather location, empty dashboard, no agent, no voice).
   wizard (or put `ANTHROPIC_API_KEY=sk-ant-...` in `.env` and set
   `[llm] prefer = "api"` in `config/os.toml`). Pay-as-you-go; the
   `/os/usage` page tracks spend and enforces the caps in `config/os.toml`.
+- **Free local model (no account at all):** install [Ollama](https://ollama.com).
+  `[llm.fallback]` ships enabled in mode `auto`, so whenever no Claude login is
+  present Jarvis talks to Ollama at `127.0.0.1:11434` instead — nothing leaves
+  your machine. The one-line installer sets this up for you on machines without
+  a Claude login (including the model download); the wizard's "local model"
+  choice does the same and sizes the model to your RAM (12 GB+ →
+  `granite4.1:8b`, under → `llama3.2:3b`). Add a Claude login later and it
+  takes priority automatically — no config change needed.
 
 ## Voice
 

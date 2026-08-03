@@ -9,6 +9,16 @@
 // the agent process so nothing ever bills the API by accident; set
 // prefer = "api" to flip to pay-as-you-go key billing.
 //
+// SECOND LANE (on by default in this distribution, mode "auto"): [llm.fallback]
+// in config/os.toml can route turns to a non-Claude, OpenAI-compatible endpoint
+// (Ollama / ChatGPT / Gemini / custom) — see fallback.js. mode = "auto" fails
+// over only when the Claude lane is unavailable — so with no Claude
+// subscription at all, Jarvis runs on a local Ollama instead of dying;
+// mode = "force" routes every turn there. The
+// exported runAgentTurn/runOneShot below are wrappers that decide the lane;
+// both lanes share the kernel gate and the os_llm_calls ledger. The Scout and
+// the Forge never fall back — they stay Claude-only.
+//
 // HQ's tools are exposed to the model as an in-process MCP server, and every
 // tool call is permission-gated through the caller's canUseTool (the kernel's
 // confirmation flow). Built-in Claude Code tools are disabled outright.
@@ -28,6 +38,13 @@ import { getOsConfig } from '../config.js';
 import { TOOLS } from '../agent/tools.js';
 import { scoutSandboxEnv } from '../agent/sandbox.js';
 import { emit } from '../events.js';
+import {
+  runFallbackTurn,
+  runFallbackOneShot,
+  fallbackConfigured,
+  fallbackMode,
+  noteClaudeTurn,
+} from './fallback.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 
@@ -46,10 +63,19 @@ function claudeLoginPresent() {
   return existsSync(path.join(home, '.claude', '.credentials.json'));
 }
 
-export function llmConfigured() {
+// The Claude lane specifically — checkCreds() gates on this, so a configured
+// fallback never masks a missing Claude login from the failover logic.
+// Exported for the setup wizard, which must show Claude-login state truthfully
+// even though the default-on Ollama lane makes llmConfigured() always true.
+export function claudeConfigured() {
   const prefer = getOsConfig().llm.prefer;
   if (prefer === 'api') return Boolean(process.env.ANTHROPIC_API_KEY);
   return claudeLoginPresent() || Boolean(process.env.ANTHROPIC_API_KEY);
+}
+
+// "Can HQ reach ANY model?" — what the health route and the OSIRIS panels ask.
+export function llmConfigured() {
+  return claudeConfigured() || fallbackConfigured();
 }
 
 export function billingMode() {
@@ -57,7 +83,7 @@ export function billingMode() {
 }
 
 function checkCreds() {
-  if (llmConfigured()) return;
+  if (claudeConfigured()) return;
   throw new LlmUnavailableError(
     billingMode() === 'api'
       ? 'ANTHROPIC_API_KEY is not set (config has [llm] prefer = "api"). Add it to hq/.env and restart.'
@@ -203,14 +229,47 @@ export function recordLlmCall(row) {
   }
 }
 
-// ---- the one code path to Claude -------------------------------------------
+// ---- lane routing ----------------------------------------------------------
+
+// Should this Claude-lane failure trigger the fallback lane? Only genuine
+// unavailability (missing/broken auth, network, overload) — never a user
+// abort, and never an ordinary model error the fallback would repeat.
+function shouldFailover(e, abortController) {
+  if (abortController?.signal?.aborted) return false;
+  if (e instanceof LlmUnavailableError) return true;
+  return /overloaded|rate.?limit|\b(429|503|529)\b|ECONNREFUSED|ENOTFOUND|fetch failed|timed?\s?out/i
+    .test(e?.message || '');
+}
 
 /**
  * Run one agent turn. Streams text deltas to onText, gates every tool call
  * through canUseTool, writes exactly one os_llm_calls row, and returns
  * { text, usage, costUsd, sessionId, numTurns, stopReason, subtype }.
+ *
+ * Lane choice: [llm.fallback] mode "force" routes straight to the fallback
+ * provider; "auto" tries Claude and fails over only when Claude is
+ * unavailable; off/unconfigured is the classic single-lane behavior.
  */
-export async function runAgentTurn({
+export async function runAgentTurn(args) {
+  const mode = fallbackMode();
+  if (mode === 'force') return runFallbackTurn(args);
+  try {
+    const res = await runClaudeAgentTurn(args);
+    // Shadow-record the exchange so a LATER failover keeps recent context.
+    if (mode === 'auto' && !args.plain) noteClaudeTurn(args.sessionTag, args.prompt, res.text);
+    return res;
+  } catch (e) {
+    if (mode === 'auto' && shouldFailover(e, args.abortController)) {
+      console.warn(`[os/llm] Claude lane failed (${e.message}) — using the [llm.fallback] provider.`);
+      return runFallbackTurn(args);
+    }
+    throw e;
+  }
+}
+
+// ---- the one code path to Claude -------------------------------------------
+
+async function runClaudeAgentTurn({
   prompt,
   systemStable,
   systemVolatile,
@@ -349,6 +408,89 @@ const FORGE_SYSTEM =
   '- Add or update tests for behavior you change, and bump the version in package.json (minor = feature, patch = fix).\n' +
   '- When done editing, run `npm test` (it builds first, then runs the suite) and fix what fails. Do not finish with a red suite.\n' +
   '- Finish by replying with a short plain-language summary of what you changed and why — it will be read aloud to the user.';
+
+// ---- one-shot completion: no tools, no session ------------------------------
+
+/**
+ * Run a single prompt->text completion with NO tools of any kind.
+ *
+ * Added for the OSIRIS intel panels (app/api/osiris/ai/*), which upstream ran on
+ * Gemini. HQ's invariant is that this file is the only importer of the Agent
+ * SDK and that auth is the Claude subscription, never an API key — so rather
+ * than let a second provider in, those routes call this.
+ *
+ * Deliberately the narrowest surface in the file: every tool is disallowed,
+ * mcpServers is empty, and maxTurns is 1. The model sees only the caller's
+ * system prompt and prompt. That matters here specifically because the input is
+ * OSINT text pulled off the open internet — headlines, WHOIS records, feed
+ * items — i.e. untrusted. With no tools reachable there is nothing for a prompt
+ * injection buried in a feed to actuate; the worst case is a wrong read-out.
+ * `purpose` is recorded so this traffic is separable in /os/usage.
+ *
+ * Same lane routing as runAgentTurn: force -> fallback, auto -> Claude with
+ * failover on unavailability. The fallback one-shot is equally tool-free.
+ */
+export async function runOneShot(args) {
+  const mode = fallbackMode();
+  if (mode === 'force') return runFallbackOneShot(args);
+  try {
+    return await runClaudeOneShot(args);
+  } catch (e) {
+    if (mode === 'auto' && shouldFailover(e)) {
+      console.warn(`[os/llm] Claude lane failed (${e.message}) — one-shot via the [llm.fallback] provider.`);
+      return runFallbackOneShot(args);
+    }
+    throw e;
+  }
+}
+
+async function runClaudeOneShot({ prompt, system, sessionTag, purpose = 'osiris', model: modelOverride = null }) {
+  const cfg = getOsConfig();
+  checkCreds();
+  const model = modelOverride || cfg.agent.model;
+  const started = Date.now();
+  let result = null;
+  try {
+    const q = query({
+      prompt,
+      options: {
+        model,
+        maxTurns: 1,
+        systemPrompt: system,
+        cwd: root,
+        settingSources: [],
+        mcpServers: {},
+        allowedTools: [],
+        disallowedTools: [
+          'Bash', 'BashOutput', 'KillShell', 'Read', 'Write', 'Edit', 'NotebookEdit',
+          'Glob', 'Grep', 'Task', 'TodoWrite', 'SlashCommand', 'WebFetch', 'WebSearch',
+        ],
+        permissionMode: 'default',
+        env: agentEnv(),
+      },
+    });
+    for await (const msg of q) if (msg.type === 'result') result = msg;
+  } catch (e) {
+    recordLlmCall({ session_id: sessionTag, model, purpose, latency_ms: Date.now() - started, error: e.message });
+    throw e;
+  }
+  const usage = result?.usage ?? {};
+  recordLlmCall({
+    session_id: sessionTag, model, purpose,
+    input_tokens: usage.input_tokens ?? 0, output_tokens: usage.output_tokens ?? 0,
+    cache_creation_tokens: usage.cache_creation_input_tokens ?? 0,
+    cache_read_tokens: usage.cache_read_input_tokens ?? 0,
+    stop_reason: result?.stop_reason ?? result?.subtype,
+    latency_ms: result?.duration_ms ?? Date.now() - started,
+    num_turns: result?.num_turns ?? null,
+    estimated_cost_usd: result?.total_cost_usd ?? costFromUsage(model, usage),
+    error: result?.is_error ? result.subtype : null,
+  });
+  if (!result || result.is_error) {
+    throw new Error(`One-shot run failed: ${result?.subtype || 'no result message'}`);
+  }
+  return result.result || '';
+}
 
 /**
  * Run one Forge turn: a self-update agent with the SDK's real file tools

@@ -11,8 +11,14 @@
  * problem for the rest of the migration: Tailwind utilities now win over legacy
  * component classes, while legacy still wins over preflight — which is what
  * keeps unported pages looking exactly as they did under Vite.
+ *
+ * `osiris` sits LAST, after utilities. That reproduces the cascade the vendored
+ * OSIRIS console was written against — upstream its stylesheet was unlayered,
+ * so it outranked Tailwind's layered utilities, and its components rely on
+ * that. It cannot bleed into the rest of HQ: every selector in
+ * components/osiris/osiris.css is scoped under .osiris-root.
  */
-@layer theme, base, legacy, components, utilities;
+@layer theme, base, legacy, components, utilities, osiris;
 
 @import 'tailwindcss';
 @import 'tw-animate-css';
@@ -132,6 +138,53 @@
 
   --font-sans: var(--sans);
   --font-mono: var(--mono);
+}
+
+/* Full-bleed host for the OSIRIS console (app/(app)/osiris/page.jsx).
+ *
+ * .content pads every ordinary page by 24px/26px, which would frame a
+ * fullscreen HUD in a margin and leave its `absolute inset-0` root anchored to
+ * the wrong box. This cancels the padding for that one route and establishes the
+ * containing block the console positions against — without touching the shared
+ * shell every other tab depends on.
+ *
+ * It lives in @layer osiris, NOT @layer base. legacy.css declares
+ * `.content { padding: 24px 26px 60px }` in @layer legacy, which sits AFTER base
+ * in the layer order — so a base-layer rule here loses to it no matter how
+ * specific it is, and the console renders inset by 26px. `osiris` is last, so it
+ * wins. (Found by measuring: the console's box was offset from .content's.)
+ */
+@layer osiris {
+  .content:has(> .osiris-fullbleed) {
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    flex: 1;
+    /* The console is a fixed HUD: its panels are absolutely positioned against
+     * .osiris-fullbleed, but the map canvas is not. If .content is allowed to
+     * scroll, the panels stay put while the map moves underneath and everything
+     * visibly detaches — the "overclipping while scrolling" symptom. The HUD
+     * owns the whole viewport, so nothing here should ever scroll; individual
+     * panels scroll internally instead. */
+    overflow: hidden;
+  }
+
+  .osiris-fullbleed {
+    position: relative;
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: hidden;
+    /* Fallback for the non-flex case: fill the viewport below the topbar. */
+    min-block-size: calc(100dvh - var(--banner-h, 0px) - 49px);
+  }
+
+  /* The console's own overlay panels must never grow past the viewport — on a
+   * short window upstream's fixed offsets let them run off the bottom and sit
+   * over the map controls and status bar. */
+  .osiris-root .glass-panel {
+    max-block-size: calc(100dvh - 180px);
+  }
 }
 
 @layer base {

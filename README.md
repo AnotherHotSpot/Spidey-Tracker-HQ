@@ -29,9 +29,17 @@ an app you double-click: **HQ** in ~/Applications on macOS (⌘-Space and type
 HQ), the **HQ** shortcut on your Desktop on Windows, an app-menu entry on
 Linux.
 
-Re-running the same line later **updates** HQ in place — your data is never
-touched. To uninstall, delete the HQ folder and the launcher; nothing else on
-the machine was changed.
+No Claude subscription? The installer notices (no Claude Code login on the
+machine) and sets up a **free local brain** for Jarvis automatically — Ollama
+plus a model sized to your computer's memory, all running on your own hardware.
+The in-app wizard can also do this later, and a Claude login always takes over
+seamlessly if you add one.
+
+Re-running the same line later **updates** HQ in place — your data, settings,
+and first-run setup are never touched (they live in gitignored files:
+`data/hq.db`, `.env`, `config/os.toml`). Same for `git pull` on a clone. You
+will never be walked through setup twice. To uninstall, delete the HQ folder
+and the launcher; nothing else on the machine was changed.
 
 On first launch HQ shows a **setup wizard** right in the window:
 
@@ -60,11 +68,13 @@ build tools, no database server):
 ```bash
 git clone https://github.com/AnotherHotSpot/Agentic-OSHQ.git hq
 cd hq
-./setup.sh        # Windows: powershell -ExecutionPolicy Bypass -File setup.ps1
+./install.sh      # Windows: powershell -ExecutionPolicy Bypass -File setup.ps1
 ```
 
-Or just `npm install && npm run app` — the wizard still greets you on first
-launch.
+Run from a clone, `install.sh` installs that checkout in place — same result as
+the one-liner, including the double-clickable HQ app. `./setup.sh` is the
+minimal terminal-only route (no launcher), and plain `npm install && npm run app`
+works too — the wizard still greets you on first launch.
 
 ### Day-to-day commands
 
@@ -97,10 +107,11 @@ npm run os:models    # download the voice models (the wizard can also do this)
 | **Insights** | **Auto-logged** productivity tracking — completing tasks, attending classes, logging spending, checking habits, and shipping projects all score themselves. A pace-compared week-over-week Momentum Index, goals with pace indicators and one-tap check-ins, projects with automatic STALE flags, and a raw event feed as the audit trail. |
 | **Map** | An editable dark map of *your* world — opens on a top-down view of the US; pin your places with drag-and-drop icons (food 🍕, hotspot 🔥, crime 🚨, home 🏠…), drop any contact's home onto it from the **People bar**, trace streets in your own color code (with optional **🛣 Lock to roads** snapping), or shade whole areas. Everything saves locally and rides in backups. |
 | **Scanner** | Live police / fire / EMS radio in-app: add your local Broadcastify feeds by ID (one at a time, volume control, live indicator), with pointers to the Broadcastify directory and OpenMHz for P25 police systems. Streams only while you listen. |
+| **◆ OSIRIS** (`/osiris`) | A full **global OSINT console** on a dark 3D globe: live earthquakes, wildfires, flights, maritime traffic, satellites, conflict frontlines, cyber-attack and malware feeds, markets, space weather, news — plus **36 region packs of public CCTV / traffic cameras** (US states, NYC, Chicago, Europe, Asia, more) viewable in-app. OSINT lookups (WHOIS, DNS, certs, sanctions, CVEs, breach data) and an AI analyst riding the same Jarvis model lanes. **Nothing loads until you press GO LIVE** — until then the console makes zero network calls. Pick your own HOME: fly the map anywhere and press **SET**. |
 | **Music** | Full **Apple Music** player (optional MusicKit setup): your library in a searchable list plus a persistent mini-player across every tab. Also keeps pinned Apple Music / Spotify embed players. |
 | **HQ/OS Shell** | **Cmd/Ctrl+K** command palette with an **Ask HQ** agent mode, the persistent voice orb, a morning-brief card, and a raw filterable `/os/events` debugger. |
 | **◆ Jarvis** (`/jarvis`) | The agent with a face: a holographic head that glows and animates as it speaks (audio-reactive). Speak or type; it runs the same kernel, so it does everything HQ/OS can. |
-| **HQ/OS Agent** (`/os`) | Claude-powered agent over your own data: ask "what's on my plate today" and get a grounded answer from real HQ records via tools. Mutations show a **confirmation card** — nothing writes silently (per-tool auto-execution is opt-in). Runs on your Claude subscription via the Claude Code login, or pay-as-you-go with an API key. Anthropic is the only external service the agent layer talks to. See [`docs/os/RUNBOOK.md`](docs/os/RUNBOOK.md). |
+| **HQ/OS Agent** (`/os`) | AI agent over your own data: ask "what's on my plate today" and get a grounded answer from real HQ records via tools. Mutations show a **confirmation card** — nothing writes silently (per-tool auto-execution is opt-in). Runs on your Claude subscription (Claude Code login), an Anthropic API key, **or — with no subscription at all — a free local model via [Ollama](https://ollama.com)**: install Ollama, `ollama pull granite4.1:8b`, and Jarvis works fully offline. A Claude login, when present, always takes priority. See [`docs/os/RUNBOOK.md`](docs/os/RUNBOOK.md). |
 | **HQ/OS Voice** | Always-listening voice assistant, fully local: wake word → VAD → Whisper STT → agent → local TTS. Click the orb to arm the mic; mutations are read back for a spoken yes/no (silence cancels, never confirms); say the wake word to interrupt mid-sentence. Raw audio never touches disk. |
 | **HQ/OS Brain** (`/os/brain`) | A self-updating memory that learns how you use HQ: nightly distillation into durable facts and falsifiable patterns, each traced to its source events, with a review queue you approve or reject. A drift guard blocks anything about health, mental state, or third parties. |
 | **Obsidian bridge** | Point `[vault] path` in `config/os.toml` at your vault: HQ indexes notes with local hybrid search (nothing leaves the machine) and writes — only inside the vault's `HQ/` folder, never deleting, always diffing first — quick captures and a wikilinked daily brief. |
@@ -149,8 +160,14 @@ server silently and opens the app; closing the window shuts the server down.
     calls OSRM only when you use "Lock to roads";
   - the **Scanner** page streams Broadcastify audio only while you're listening;
   - the **Music** page connects to Apple Music only if you set MusicKit up;
-  - **Jarvis** talks to Anthropic's Claude — only if you enable it, and it's
-    the only service the agent layer ever calls.
+  - **OSIRIS** is the big one: once you press **GO LIVE** it polls public
+    OSINT sources (USGS, NOAA, NASA FIRMS, ADS-B, GDELT, crt.sh, NVD, public
+    webcams, CARTO tiles — ~40 hosts). Until that button is pressed the
+    console makes **zero** requests, and closing the tab stops them;
+  - **Jarvis** talks to Anthropic's Claude only if you enable it. Without a
+    Claude login it can instead use a **local Ollama** (127.0.0.1 — not an
+    external call), or a cloud key (OpenAI/Gemini) only if you configure one
+    in `[llm.fallback]`.
 - Everything else (schedule, people, finances, notes, pins, voice audio) stays
   on your disk. Raw mic audio is processed in memory and never written.
 - HQ has no login (it's single-user and local), so it guards its own boundary:
