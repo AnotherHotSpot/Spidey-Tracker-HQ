@@ -1,6 +1,6 @@
 # HQ one-line installer — Windows.
 #
-#   irm https://raw.githubusercontent.com/AnotherHotSpot/Agentic-OSHQ/main/install.ps1 | iex
+#   irm https://raw.githubusercontent.com/AnotherHotSpot/Spidey-Tracker-HQ/main/install.ps1 | iex
 #
 # No Git, no Node, no questions. Downloads HQ into %USERPROFILE%\HQ, brings
 # along a private copy of Node.js if the machine doesn't have a new-enough one
@@ -12,7 +12,7 @@
 # Override the install location by setting $env:HQ_DIR before running.
 $ErrorActionPreference = 'Stop'
 
-$Repo   = 'AnotherHotSpot/Agentic-OSHQ'
+$Repo   = 'AnotherHotSpot/Spidey-Tracker-HQ'
 $Branch = 'main'
 $HQ     = if ($env:HQ_DIR) { $env:HQ_DIR } else { Join-Path $env:USERPROFILE 'HQ' }
 $MinMajor = 22

@@ -85,7 +85,6 @@ const NAV_GROUPS = [
   {
     id: 'media', label: 'Media', pin: { color: 'yellow', kind: 'star' },
     items: [
-      { to: '/scanner', label: 'Scanner' },
       { to: '/music', label: 'Music' },
     ],
   },

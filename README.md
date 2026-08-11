@@ -17,12 +17,12 @@ Nothing to pre-install: no Git, no Node.js, no questions to answer.
 
 **macOS / Linux** — paste into a terminal:
 ```bash
-/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/AnotherHotSpot/Agentic-OSHQ/main/install.sh)"
+/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/AnotherHotSpot/Spidey-Tracker-HQ/main/install.sh)"
 ```
 
 **Windows** — paste into PowerShell (right-click Start → "Terminal"):
 ```powershell
-irm https://raw.githubusercontent.com/AnotherHotSpot/Agentic-OSHQ/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/AnotherHotSpot/Spidey-Tracker-HQ/main/install.ps1 | iex
 ```
 
 The installer:
@@ -49,7 +49,7 @@ The only hard requirement is **Node.js 22.5+** (24 LTS recommended — HQ uses t
 built-in `node:sqlite`; no Python, no C/C++ build tools, no database server):
 
 ```bash
-git clone https://github.com/AnotherHotSpot/Agentic-OSHQ.git hq
+git clone https://github.com/AnotherHotSpot/Spidey-Tracker-HQ.git hq
 cd hq
 ./setup.sh          # Windows: powershell -ExecutionPolicy Bypass -File setup.ps1
 ```
@@ -128,7 +128,6 @@ npm run reset        # wipe all data
 | **Résumé** | A live, printable résumé builder — the printable sheet *is* the editor. Multiple templates, a design bar, and import that matches an uploaded doc's look. |
 | **Internships** | A cybersecurity internship application board: track targets, roles, pay, application windows, and locations, and check them off as you apply. |
 | **◆ Spidey Map** (`/osiris`) | A global OSINT console on a dark 3D map: live earthquakes, wildfires, flights, maritime traffic, satellites, cyber-attack feeds, markets, space weather, news — plus region packs of public CCTV / traffic cameras, and a **Contacts** address book that rides on the map. OSINT lookups (WHOIS, DNS, certs, CVEs) and an AI analyst on the same model lanes. **Nothing loads until you press GO LIVE** — until then the console makes zero network calls. Pick your own home view: fly the map anywhere and press **SET**. |
-| **Scanner** | Live police / fire / EMS radio in-app: add your local Broadcastify feeds by ID (ships with none — you choose), with pointers to the Broadcastify directory and OpenMHz for P25 systems. Streams only while you listen. |
 | **Music** | Optional Apple Music library player plus pinned Apple Music / Spotify embeds and a persistent mini-player across tabs. |
 | **◆ Spidey** (`/jarvis`) | The agent on a comic-book stage: halftone panel, action lines that flare with its voice. Speak or type; it runs the same kernel, so it does everything HQ can. |
 | **Lock screen** | An optional local passcode lock over the whole app (server-enforced), for when you step away. Off until you enroll one. |
@@ -165,7 +164,6 @@ from other devices; set `HQ_HOST=0.0.0.0` in `.env` if you want LAN/phone access
 - **Every other external call is opt-in and visible:**
   - the **Today** header fetches world-news RSS headlines and (if you set a
     location) keyless Open-Meteo weather;
-  - the **Scanner** streams Broadcastify audio only while you're listening;
   - the **Music** page connects to Apple Music only if you set MusicKit up;
   - **Spidey Map / OSIRIS** is the big one: once you press **GO LIVE** it polls
     public OSINT sources (USGS, NOAA, NASA FIRMS, ADS-B, GDELT, crt.sh, NVD,

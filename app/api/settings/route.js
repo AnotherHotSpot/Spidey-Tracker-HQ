@@ -8,7 +8,7 @@ export const dynamic = 'force-dynamic';
 const EDITABLE = new Set([
   'user_name', 'user_email', 'self_email', 'attendance_default_mode',
   'attendance_default_grace', 'reminders_enabled',
-  'scanner_feeds', 'music_embeds', 'map_line_cats',
+  'music_embeds', 'map_line_cats',
   'weather_location', 'weather_unit',
 ]);
 

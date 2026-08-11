@@ -192,10 +192,9 @@ export const WINDOWS = (() => {
   add('Spidey Map', '/osiris', 'osiris', 'map', 'places', 'world map');
   add('Resume', '/resume', 'résumé', 'cv');
   add('Internships', '/internships', 'jobs', 'applications');
-  add('Jarvis', '/jarvis', 'face', 'full screen', 'fullscreen', 'you');
+  add('Spidey', '/jarvis', 'face', 'full screen', 'fullscreen', 'you');
   add('Spidey Settings', '/os/fetchers', 'fetchers', 'your settings', 'agent settings', 'jarvis settings', 'ice settings');
   add('Settings', '/settings', 'preferences', 'config');
-  add('Scanner', '/scanner');
   add('Music', '/music', 'player');
   add('Agent', '/os', 'os', 'hq os', 'agent console', 'chat');
   add('Brain', '/os/brain', 'memory', 'memories');

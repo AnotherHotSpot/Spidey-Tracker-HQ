@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # HQ one-line installer — macOS / Linux.
 #
-#   /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/AnotherHotSpot/Agentic-OSHQ/main/install.sh)"
+#   /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/AnotherHotSpot/Spidey-Tracker-HQ/main/install.sh)"
 #
 # No Git, no Node, no questions. Downloads HQ into ~/HQ, brings along a
 # private copy of Node.js if the machine doesn't have a new-enough one
@@ -14,7 +14,7 @@
 # Override the install location with:  HQ_DIR=/some/path bash install.sh
 set -euo pipefail
 
-REPO="AnotherHotSpot/Agentic-OSHQ"
+REPO="AnotherHotSpot/Spidey-Tracker-HQ"
 BRANCH="main"
 HQ_DIR="${HQ_DIR:-$HOME/HQ}"
 MIN_MAJOR=22
