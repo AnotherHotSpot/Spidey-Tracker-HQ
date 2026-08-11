@@ -101,7 +101,7 @@ export const handsFreeOn = () =>
 
 export default function VoiceOrb() {
   const [health, setHealth] = useState(null); // { voice, voice_running }
-  const [wakeWord, setWakeWord] = useState('ice');
+  const [wakeWord, setWakeWord] = useState('Spidey');
   const [state, setState] = useState('off');
   const [bubble, setBubble] = useState(null); // { text, kind: 'info' | 'error' }
   const rig = useRef(null); // { ws, ctx, stream, node, analyser, ttsAnalyser, lvlTimer, sources, nextTime, endTimer, meta, opened }

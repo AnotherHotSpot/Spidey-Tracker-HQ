@@ -289,6 +289,27 @@ test('writeKeywordsFile writes the phrase plus acoustic variants, one display', 
   assert.ok(lines.length >= 3, `expected variant lines, got:\n${lines.join('\n')}`);
   for (const line of lines) assert.ok(line.endsWith('@SPIDEY'), line);
   assert.equal(res.lines.length, lines.length);
+
+  // The regression that actually shipped: the table is keyed by NAME, but the
+  // configured value is the PHRASE. Looking up only the phrase found nothing,
+  // so from v1.1.0 until 2026-08-11 the live file held ONE line — the weak
+  // ▁SP ID E Y target with none of its recall helpers, and no bare-name line
+  // at all. Resolve by phrase AND by final word.
+  const phraseOut = path.join(dir, 'keywords-phrase.txt');
+  const phrase = writeKeywordsFile({ phrase: 'hey spidey', tokensPath: tokens, outPath: phraseOut, threshold: 0.15 });
+  for (const line of phrase.lines) assert.ok(line.endsWith('@HEY_SPIDEY'), line);
+  const encoded = phrase.lines.map((l) => l.split(' :')[0]);
+  assert.ok(encoded.includes('▁HEY ▁SP ID E Y'), `full phrase missing:\n${encoded.join('\n')}`);
+  assert.ok(encoded.includes('▁SP ID E Y'), `bare-name line missing:\n${encoded.join('\n')}`);
+  assert.ok(encoded.length >= 4, `expected variants for the phrase, got:\n${encoded.join('\n')}`);
+
+  // A bare-unsafe name gets the phrase and its variants but NO bare line.
+  const iceTokens = path.join(dir, 'tokens-ice.txt');
+  writeFileSync(iceTokens, ['▁I', 'CE', 'C', 'Y', '▁HEY'].map((p, i) => `${p} ${i}`).join('\n'));
+  const ice = writeKeywordsFile({ phrase: 'hey ice', tokensPath: iceTokens, outPath: path.join(dir, 'kw-ice.txt'), threshold: 0.15 });
+  const iceEncoded = ice.lines.map((l) => l.split(' :')[0]);
+  assert.ok(!iceEncoded.includes('▁I CE'), `bare "ice" must never get its own line:\n${iceEncoded.join('\n')}`);
+
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -313,23 +334,127 @@ test('wake word "ice": strict tier is exact + icy only — never eyes/ace/nice',
   }
 });
 
-test('the live wake phrase is "hey ice": both words required, ordinary speech never wakes', () => {
-  // The 2026-08-08 measurement that drove the switch (see wake-gauntlet.mjs):
-  // bare "ice" was BOTH less safe (Parakeet renders "Ace"/"Eyes" as "Ice") and
-  // less reliable (spotter hit rate 57% vs 85%). These pin the safety half.
-  const W = 'hey ice';
-  assert.equal(matchWakePrefix('Hey Ice, what is on my calendar?', W).matched, true);
-  assert.equal(stripWakeWord('Hey Ice, activate study protocol', W), 'activate study protocol');
+test('the live wake phrase is "hey spidey": both words required, ordinary speech never wakes', () => {
+  // The agent was renamed Ice -> Spidey; the two-word shape is kept from the
+  // 2026-08-08 measurement (see wake-gauntlet.mjs), which showed a bare short
+  // name is BOTH less safe and less reliable than a lead-in + name.
+  const W = 'hey spidey';
+  assert.equal(matchWakePrefix('Hey Spidey, what is on my calendar?', W).matched, true);
+  assert.equal(stripWakeWord('Hey Spidey, activate study protocol', W), 'activate study protocol');
+  // Known Parakeet renderings of the name still wake him (WAKE_MISHEARINGS).
+  for (const s of ['hey spidy, what time is it', 'Hey Spider, what time is it']) {
+    assert.equal(matchWakePrefix(s, W).matched, true, s);
+  }
   for (const s of [
-    'Ace was on TV last night.',        // woke her before the switch
-    'Eyes on the road, buddy.',         // woke her before the switch
-    'Ice, what time is it?',            // the bare name is no longer a wake
+    'Ace was on TV last night.',        // woke the old "ice" name
+    'Eyes on the road, buddy.',         // woke the old "ice" name
+    'Ice, what time is it?',            // the previous name is not the wake now
     'That is a really nice price.',
     'Hey, did you see the game?',
     'I see what you mean.',
   ]) {
     assert.equal(matchWakePrefix(s, W).matched, false, s);
   }
+});
+
+test('the BARE name wakes him — saying "Spidey" is how people actually address him', () => {
+  // Regression: from the v1.1.0 rename until 2026-08-11 the configured phrase
+  // "hey spidey" required BOTH words, so a plain "Spidey?" matched nothing and
+  // the event log recorded zero wakes across a whole evening — while os.toml
+  // claimed the bare name worked. Both halves of the fix are pinned here.
+  const W = 'hey spidey';
+  for (const s of ['Spidey', 'Spidey, what time is it?', 'spidy what time is it', 'Spidey. Spidey, do X']) {
+    assert.equal(matchWakePrefix(s, W).matched, true, s);
+  }
+  assert.equal(stripWakeWord('Spidey, activate study protocol', W), 'activate study protocol');
+  // The bare path is a tight allowlist: "spider"/"speedy" are real English and
+  // are accepted ONLY behind a lead-in, so Spider-Man talk stays silent.
+  for (const s of ['Spider-Man is on tonight', 'Speedy delivery please', 'the spider is huge']) {
+    assert.equal(matchWakePrefix(s, W).matched, false, s);
+  }
+  assert.equal(matchWakePrefix('Hey Spider, what time is it', W).matched, true);
+  // …and the bare name must survive two-stage verification, or every wake the
+  // new bare keyword line spots would be rejected. But UNLIKE the two-word
+  // phrase, a bare hit is confirmed only when the name opens the window or
+  // follows a conversational opener — position-free adjacency alone would let
+  // every third-person mention wake him (measured live 2026-08-11: the user's
+  // dictation "…the Spidey feature…" did exactly that).
+  assert.equal(containsWakePhrase('Spidey', W, { loose: true }), true);
+  assert.equal(containsWakePhrase('spidey what', W, { loose: true }), true); // one-breath command, verify ran mid-word
+  assert.equal(containsWakePhrase('uh Spidey', W, { loose: true }), true);
+  assert.equal(containsWakePhrase("what's up spidey", W, { loose: true }), true);
+  assert.equal(containsWakePhrase("it's spidey", W, { loose: true }), false);
+  assert.equal(containsWakePhrase('the spidey feature is broken', W, { loose: true }), false);
+  assert.equal(containsWakePhrase('mumble spidey', W, { loose: true }), false);
+  // Window-initial with 2+ trailing tokens = a third-person clause whose
+  // opener scrolled out of the pre-roll. Gauntlet-caught live: "Yeah, Spidey
+  // can do that." woke as a tail-truncated "spidey can do…" in af_heart.
+  assert.equal(containsWakePhrase('spidey can do that', W, { loose: true }), false);
+  // The PHRASE stays position-free: junk before "hey spidey" must not block it.
+  assert.equal(containsWakePhrase('the door slammed hey spidey', W, { loose: true }), true);
+});
+
+test('conversational openers: any greeting run ending in his name wakes him', () => {
+  // User directive 2026-08-11: "any introductory word to a conversation that
+  // involves his name needs to be recognizable" — WAKE_OPENERS was built by
+  // generating candidates across three registers and adversarially vetting
+  // every token (ambient false-wake / STT interplay / is-it-really-vocative).
+  const W = 'hey spidey';
+  for (const s of [
+    "Hey, what's up, Spidey?",
+    "What's up Spidey",
+    "What's good Spidey",
+    'Good morning Spidey',
+    'Sup Spidey',
+    'Wassup Spidey',
+    'Howdy Spidey',
+    'Excuse me, Spidey, what time is it',
+    "Alright Spidey, let's go",
+    'Oh hey good morning Spidey',   // four openers — the budget's ceiling
+    'Hello Spidey, read the news',
+    'Yo yo Spidey',
+  ]) {
+    assert.equal(matchWakePrefix(s, W).matched, true, s);
+  }
+  assert.equal(stripWakeWord("Hey what's up Spidey, what's the weather", W), "what's the weather");
+});
+
+test('vet-rejected openers stay rejected: third-person narration never wakes', () => {
+  // Each of these is the indicting sentence from the 2026-08-11 adversarial
+  // vet. The killers: normWord strips a trailing 's, so "There's/It's/How's
+  // Spidey" would normalize to opener+name if those words were admitted; and
+  // reply particles / discourse markers ("yeah", "no", "well", "now", "look",
+  // "listen", "actually", "hmm") open statements ABOUT him, not TO him.
+  const W = 'hey spidey';
+  for (const s of [
+    "It's Spidey!",                        // TV audio, third person
+    "There's Spidey on the screen",
+    "How's Spidey doing?",
+    'Well, Spidey said no',
+    'Yeah, Spidey can do that',
+    'No, Spidey said Tuesday',
+    'Now Spidey will read the news',       // demo narration
+    'Actually Spidey handles that',
+    'Look, Spidey found all these cameras',
+    'Listen, Spidey records everything',
+    'Hmm, Spidey might know',
+  ]) {
+    assert.equal(matchWakePrefix(s, W).matched, false, s);
+  }
+});
+
+test('a bare-unsafe name gets NO bare line, in either half', () => {
+  // "ice" is embedded in nice/price/advice/"I see" — it never earns a bare
+  // wake. Text and acoustics must agree, so the spotter is not handed a line
+  // whose hits verification would always throw away.
+  assert.equal(matchWakePrefix('Ice, what time is it?', 'hey ice').matched, false);
+  assert.equal(matchWakePrefix('Hey Ice, what time is it?', 'hey ice').matched, true);
+});
+
+test('the shipped config actually uses the wake phrase the tests above pin', async () => {
+  // Guards against the config and the test drifting apart on the next rename.
+  const { getOsConfig } = await import('../os/config.js');
+  assert.equal(getOsConfig().voice.wake_word, 'hey spidey');
 });
 
 test('containsWakePhrase: position-free, but still needs the words ADJACENT', () => {

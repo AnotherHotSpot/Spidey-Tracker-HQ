@@ -74,15 +74,29 @@ code path: `@anthropic-ai/claude-agent-sdk` is imported by
 - Tokens, cache hits, latency, modeled cost: `/os/usage` or
   `GET /api/os/usage/summary?days=30`.
 
-## Voice (Phase 3) — say "Jarvis"
+## Voice (Phase 3) — say "Spidey"
 
-**Wake word:** the trigger is just his name — say **"Jarvis, …"** (hands-free,
+**Wake word:** say **"hey Spidey, …"** or just **"Spidey, …"** (hands-free,
 always listening; he ignores everything until he hears his name). It's
-`[voice] wake_word` in `config/os.toml` (default `"jarvis"`), encoded to KWS
-BPE automatically — change it to any word/phrase you like.
+`[voice] wake_word` in `config/os.toml` (default `"hey spidey"`), encoded to
+KWS BPE automatically — change it to any word/phrase you like.
+
+With a two-word phrase the bare name works too, but only for names on the
+`BARE_WAKE_FORMS` allowlist in `backend/os/voice/sentences.js`. Pick a name
+that isn't a sound inside ordinary English, and **measure any change** with
+`npm run os:wake-gauntlet` — a short or common-sounding name false-wakes on
+ambient speech and TV audio.
+
+Any conversational opener before the name works as well — *"what's up
+Spidey"*, *"good morning Spidey"*, *"yo Spidey"*, *"excuse me Spidey"* — via
+the `WAKE_OPENERS` allowlist in the same file. It's an adversarially vetted
+list, and the exclusions carry the safety: *"It's Spidey!"*, *"There's
+Spidey!"*, *"Now Spidey will read the news"* are third-person narration and
+never wake him, because words like it/there/now/yeah/no/well/look/listen are
+deliberately not openers.
 
 **Hands-free (no clicking):** on by default. The mic **auto-arms on every
-load** so you never click the orb — Jarvis is listening for his name from the
+load** so you never click the orb — Spidey is listening for his name from the
 moment HQ opens. Toggle it in **Settings ▸ Voice** ("Hands-free — always
 listen"). In the Electron desktop app it's fully seamless (mic auto-granted,
 `autoplayPolicy: no-user-gesture-required` so his spoken replies play without a
@@ -91,14 +105,17 @@ need one click if the browser blocks gesture-less capture); after that grant it
 auto-arms forever. Clicking the floating head mutes it until you click again or
 reload. Preference: `localStorage hq_voice_handsfree` (`0` = off).
 
-> **Single-word wake tuning.** A bare two-syllable name is near the floor of
-> the small (3.3M) KWS model. It's shipped at `kws_threshold = 0.15` (more
-> sensitive than the old two-word "hey jarvis" at 0.2). If real-mic use is
-> **too deaf** (won't wake), lower it toward 0.1; if **too eager** (false
-> wakes on random speech), raise it toward 0.25. The headless loopback proves
-> the "jarvis" keyword fires within natural speech (+~120ms); synthesized
-> *isolated* "Jarvis." has a weak onset the model can miss, but a real human
-> voice articulates the full name — the real-mic test is yours to run.
+> **Wake tuning.** A short name is near the floor of the small (3.3M) KWS
+> model, so the spotter is deliberately sensitive: `kws_threshold = 0.05`.
+> That costs nothing in false wakes because a spotter hit no longer wakes him
+> by itself — `wake_verify` transcribes the pre-roll and the wake only counts
+> if the text agrees. Extra hits die there and are logged as
+> `voice.wake_rejected`. Lower the threshold if he is **too deaf**; raise it if
+> he becomes hard to interrupt mid-sentence.
+>
+> Its verdict is **frame-phase dependent**, so a single-shot spotter test
+> lies — always use `npm run os:wake-gauntlet`, which sweeps clips across both
+> voices and reports false wakes and misses together.
 
 **Setup once:** `npm run os:models` (downloads the four local models, ~900MB,
 into `data/os/models/` — wake word, VAD, Parakeet Unified EN 0.6B, TTS voice).
@@ -116,12 +133,15 @@ TTS back to the browser.
 The only network call in a voice turn is the kernel's Claude call.
 
 **Persona:** `[voice] persona = "spidey"` shapes spoken replies (composed
-dry-wit AI); the voice is Kokoro's American male **`am_puck`** (light,
-playful — `[voice] kokoro_voice`; was British `bm_fable` until v0.87.1,
-changed per user request to sound like Spider-Man, user picked am_puck over
-am_fenrir/am_michael by ear in v0.87.2). Swap voices by editing the config
-knob; a new Kokoro voice caches on first synthesis (run any TTS once while
-online — am_fenrir/am_michael are already cached).
+dry-wit AI); `"none"` gives plain ones. The default voice is Kokoro's
+**`af_heart`** (`[voice] kokoro_voice`) at `kokoro_dtype = "fp32"`. Swap
+voices by editing the config knob — the full list is at
+[hf.co/hexgrad/Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M); a new
+voice caches on first synthesis, so run any TTS once while online after
+changing it.
+
+> Don't assume a smaller dtype is faster. On the reference machine `q8` and
+> `q4f16` both benchmarked **slower** than `fp32`; measure before "optimizing".
 
 **Confirmations by voice:** mutate tools are read back — *"Log $25.00 expense
 · Textbooks — confirm?"* — and execute only on "yes/confirm/do it". "No/
@@ -133,7 +153,7 @@ the wake word abandons the pending action.
 good echo cancellation.
 
 **Conversation mode** (`[voice] conversation_mode`, off by default; toggle live
-in Jarvis Settings) shapes a warmer, conversational reply style — he may close
+in Spidey Settings) shapes a warmer, conversational reply style — he may close
 with "Anything else, sir?" when it fits, and answers a bare closing phrase
 ("that's all", "thanks", "goodbye", …) with a graceful sign-off. It does **not**
 hold the mic open: after every reply the live-conversation mic closes and HQ
@@ -149,7 +169,7 @@ deactivate it — the on-device wake word is all that stays active otherwise.
 a tiny pause after the name helps. (Much rarer since the v0.87.0 Parakeet
 upgrade; the old whisper base.en did this constantly.)
 
-## System access — Jarvis reaching your machine
+## System access — Spidey reaching your machine
 
 **Off by default.** Turn it on in `config/os.toml` under `[agent.system]`:
 
@@ -164,10 +184,10 @@ root_dirs   = []      # file tools confined here; empty = your home folder
 Restart HQ. The boot line prints the posture (`system ON (write ON, exec off)`)
 so you always know what's armed; enabling `exec` prints an extra warning.
 
-**Or flip them from the UI — Jarvis Settings.** The `/os/fetchers` tab
-("Jarvis Settings" in the sidebar, OS group) shows every capability as a live
+**Or flip them from the UI — Spidey Settings.** The `/os/fetchers` tab
+("Spidey Settings" in the sidebar, OS group) shows every capability as a live
 switch: web/research, the Scout sandbox, and system access (read / write / exec).
-Changes save to `config/os.toml` (comments preserved) and take effect on Jarvis's
+Changes save to `config/os.toml` (comments preserved) and take effect on Spidey's
 **next turn** — no restart, because the gates read config fresh each turn. Arming
 **command exec** requires an explicit in-UI confirm (the API refuses to arm it
 without `confirm:true`, returning 428), and every change is recorded as a
@@ -176,7 +196,7 @@ listed keys are editable this way; nothing else in the config is reachable from
 the browser. Voice enable/disable and the vault path still need a config edit +
 restart (they load models/watchers at boot).
 
-The same tab also has Jarvis's **persona sliders** — `wit` (dry humor /
+The same tab also has Spidey's **persona sliders** — `wit` (dry humor /
 personality) and `depth` (how thorough) — and a **continuous conversation**
 toggle. All persist to `os.toml` and take effect next turn.
 
@@ -303,12 +323,18 @@ agent.
 Config: the `[brain]` block in `config/os.toml` (thresholds, feed-forward
 size, nightly cron, `enabled`). `enabled = false` disables the whole tier.
 
-## Jarvis face (full-screen `/jarvis`)
+## Spidey's face (full-screen `/jarvis`)
 
-The agent has a face: a holographic head floating in dark space that lights up
-and moves its mouth as it speaks. Open **◆ Jarvis** in the sidebar (or go to
-`/jarvis`). Speak ("Hey Jarvis…") or type — it runs the same kernel, so it can
-do everything the rest of HQ/OS can, with confirmation cards for mutations.
+The agent has a face — a character standing on a stage that reacts as he
+speaks. Open **◆ Spidey** in the sidebar (or go to `/jarvis`, the route keeps
+its original name). Speak ("Hey Spidey…" or just "Spidey…") or type — it runs
+the same kernel, so it can do everything the rest of HQ/OS can, with
+confirmation cards for mutations.
+
+> Whether the mouth moves depends entirely on the model **you** supply: lip
+> sync needs morph targets, and a static mesh has none. Without them the life
+> on screen is procedural — breathing, sway, look-at, and a speaking pulse
+> driven by the audio level.
 
 - **The head.** Bring your own rigged `.glb`/`.gltf`/`.obj` head model and drop
   it at the path in `[face] model_path` (`config/os.toml`) — served live, no

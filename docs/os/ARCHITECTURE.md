@@ -11,7 +11,7 @@ through exactly one file.
 
 ```
                                  ┌──────────────────────────────────────────┐
-   voice ("Hey Jarvis")          │                 THE KERNEL               │
+   voice ("Hey Spidey")          │                 THE KERNEL               │
    mic ─► browser AudioWorklet   │   backend/os/agent/kernel.js             │
         │  16k PCM               │   • per-utterance session + checkpoint   │
         ▼                        │     queue (bridges paused runs to HTTP)  │

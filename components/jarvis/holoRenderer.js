@@ -9,8 +9,8 @@
 //                do NOT add lights, IBL, tone mapping or shadows here, they
 //                only muddy flat art. The stage has no lights at all on purpose.
 //
-// The model is STATIC: no skeleton, no morph targets, no animations. So unlike
-// the old Ice rig there is no mouth to drive — every bit of life on screen is
+// The model is STATIC: no skeleton, no morph targets, no animations. There is
+// no mouth to drive, so LIP SYNC IS IMPOSSIBLE — every bit of life on screen is
 // procedural:
 //   * breathing    — a slow vertical squash/stretch + bob, always on
 //   * sway + look  — he turns toward the pointer and drifts on a slow sine

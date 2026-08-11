@@ -166,7 +166,7 @@ export default function JarvisSettings() {
           <h2>◆ Voice &amp; conversation</h2>
           <Row
             name="Conversation mode"
-            desc={`Warmer replies, and the mic stays open for follow-ups so you needn’t repeat the wake word — capped at a few turns per wake, then it returns to standby. OFF is the safe default: she answers only after “${cfg.voice.wake_word || 'hey ice'}”, so nearby conversation or a playing video can never be taken as a command.`}
+            desc={`Warmer replies, and the mic stays open for follow-ups so you needn’t repeat the wake word — capped at a few turns per wake, then it returns to standby. OFF is the safe default: he answers only after “${cfg.voice.wake_word || 'hey spidey'}” (or just “Spidey”), so nearby conversation or a playing video can never be taken as a command.`}
           >
             <Switch checked={cfg.voice.conversation_mode} disabled={busy}
               onChange={(v) => setKey('voice.conversation_mode', v)} />

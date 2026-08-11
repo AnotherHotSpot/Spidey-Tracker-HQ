@@ -153,6 +153,18 @@ enabled = false
 # The wake phrase (any English words — encoded against the KWS model).
 # Measure any change with `node backend/os/voice/wake-gauntlet.mjs` — a short or
 # common-sounding name false-wakes on ordinary speech and ambient media.
+#
+# With a two-word phrase, the bare NAME wakes him too ("Spidey" as well as
+# "hey Spidey") — but only for names on the BARE_WAKE_FORMS allowlist in
+# backend/os/voice/sentences.js. A name that is a sound inside ordinary English
+# is not on it: bare "ice" fired on nice/price/"I see" about once per 30 ambient
+# sentences. Add a name there only after the gauntlet says it is silent.
+#
+# Any conversational opener before the name wakes him as well — "what's up
+# Spidey", "good morning Spidey", "yo Spidey" (WAKE_OPENERS in sentences.js,
+# an adversarially vetted allowlist). Third-person narration stays silent by
+# design: "It's Spidey!" / "Now Spidey will read the news" never wake, because
+# it/there/now/yeah/no/well/look/listen are deliberately NOT openers.
 wake_word = "hey spidey"
 # Spoken-reply style: "spidey" (composed AI with a dry wit, addresses you as
 # sir; "ice"/"jarvis" still accepted as aliases) or "none" (plain). The voice

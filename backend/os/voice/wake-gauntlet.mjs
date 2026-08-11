@@ -20,6 +20,7 @@ import { Worker } from 'node:worker_threads';
 import path from 'node:path';
 import { modelsPresent, modelPaths, MODELS_DIR } from './download-models.mjs';
 import { writeKeywordsFile } from './keywords.js';
+import { isBareWakeSafe } from './sentences.js';
 
 if (!modelsPresent()) {
   console.error('models missing — run `npm run os:models` first');
@@ -191,6 +192,21 @@ const NEGATIVES = [
   'Hey, did you see the game last night?',
   'Hey there, nice to meet you.',
   'Hey, I see what you did there.',
+  // Acoustic neighbors of "spidey", live since the bare name became a wake in
+  // its own right (2026-08-11). "spider"/"speedy" are spotted for RECALL but
+  // are ordinary English, so the text verifier accepts them only behind a
+  // lead-in — these pin that the bare line did not open a false-wake hole.
+  'Spider-Man is on tonight.',
+  'The spider in the garage is huge.',
+  'Speedy delivery, please.',
+  'A spider web stretched across the door.',
+  // Third-person narration ABOUT him, from the 2026-08-11 opener vet. These
+  // carry the name itself, so the spotter SHOULD fire — the wake must die in
+  // verification, because "it/there/now/yeah" are not admitted openers.
+  "It's Spidey!",
+  "There's Spidey on the screen.",
+  'Now Spidey will read the news.',
+  'Yeah, Spidey can do that.',
 ];
 // Positives are built from the phrase itself so a two-word wake ("hey ice")
 // isn't handed a doubled lead-in ("Hey hey ice"). Recall is checked in BOTH
@@ -202,6 +218,24 @@ const POSITIVES = [
   `${lead}${WAKE}, what is the weather like today?`,
   `${WAKE}, add milk to my shopping list.`,
 ];
+// Saying just the NAME has to work too — it is how people actually address him,
+// and requiring both words is exactly the bug this harness failed to catch
+// after the v1.1.0 rename: the phrase positives above all passed while a plain
+// "Spidey?" woke nothing for a whole evening. Only added for a name that is
+// safe alone, so a bare-unsafe wake ("hey ice") is not held to a bar it must
+// deliberately fail.
+const NAME = String(WAKE).trim().split(/\s+/).pop();
+if (NAME.toLowerCase() !== String(WAKE).trim().toLowerCase() && isBareWakeSafe(NAME)) {
+  POSITIVES.push(
+    `${NAME}.`,
+    `${NAME}, what time is it?`,
+    // Conversational openers (2026-08-11): greetings that end in the name must
+    // wake — by the spotter's bare line, or failing that the idle wake-net's
+    // opener-prefix match. Both paths run in this harness.
+    `What's up ${NAME}?`,
+    `Good morning ${NAME}, what is on my calendar?`,
+  );
+}
 
 try {
   await D.waitForAny(['ready']);
@@ -231,7 +265,11 @@ try {
       console.log(
         `${ok ? '  ✅' : '  ❌ WOKE'}  "${text}"` +
         (r.rejected ? `  (kws hit ×${r.rejected}, killed by wake_verify)` : '') +
-        (r.transcript ? `  → transcribed as command: "${r.transcript}"` : '')
+        (r.transcript ? `  → transcribed as command: "${r.transcript}"` : '') +
+        // A wake with no command afterwards is the fingerprint of a pre-roll
+        // TAIL wake: the spotter's verdict lagged to the clip's end, and the
+        // verify window opened past the words that would have vetoed it.
+        (!ok && !r.transcript ? '  (woke with no command — pre-roll tail wake)' : '')
       );
     }
   }

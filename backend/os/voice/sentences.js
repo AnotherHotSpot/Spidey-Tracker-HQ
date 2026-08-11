@@ -259,9 +259,90 @@ export function matchesWakeWord(word, wake = 'spidey', { loose = false } = {}) {
   return target.length >= 4 && withinOneEdit(w, target);
 }
 
-// Softeners that may precede the name ("hey Spidey", "okay Spidey") without
-// changing what the utterance is. Consumed only when the name actually follows.
-const WAKE_LEADINS = new Set(['hey', 'hi', 'yo', 'ok', 'okay', 'oh', 'um', 'uh', 'so', 'ah']);
+// Conversational openers that may precede the name ("hey Spidey", "what's up
+// Spidey", "good morning Spidey") without changing what the utterance is.
+// Consumed only when the name actually follows, and EVERY token before the
+// name must come from this set — that prefix rule is the whole safety story,
+// so what is EXCLUDED matters more than what is included.
+//
+// The set was built 2026-08-11 (user: "any introductory word to a conversation
+// that involves his name needs to be recognizable") by generating candidates
+// across three registers and adversarially vetting every token through three
+// lenses (ambient false-wake, STT-mishearing interplay, is-it-really-vocative).
+// Words REJECTED there must not creep back in; the killers, with the sentence
+// that indicts them:
+//   there, it, how — normWord strips 's, so "There's Spidey!" / "It's Spidey!"
+//     / "How's Spidey doing?" normalize to opener+name: archetypal third-person
+//     exclamations (TV audio especially, given Spider-Man content).
+//   yeah/yep/yup/yea, no/nah, right — reply particles before statements ABOUT
+//     him: "Yeah, Spidey can do that", "No, Spidey said Tuesday".
+//   well, now, actually, look, listen, anyway(s) — discourse markers that open
+//     third-person narration: "Now Spidey will read the news" (demo speech!),
+//     "Well, Spidey said…", "Look, Spidey found all these cameras".
+//   hmm/hm/mm — contemplation before a statement, not an address: "Hmm,
+//     Spidey might know".
+// NOTE the sibling rule in normWord: a trailing 's is stripped, so "what's up"
+// arrives here as ["what", "up"] — that is why "what" (not "what's") is listed.
+const WAKE_OPENERS = new Set([
+  // attention + fillers
+  'hey', 'hi', 'yo', 'ok', 'okay', 'oh', 'um', 'uh', 'so', 'ah', 'er', 'erm', 'uhm', 'ahem',
+  // greetings, formal to slang
+  'hello', 'hullo', 'ello', 'yello', 'hiya', 'heya', 'heyo', 'howdy', 'greetings',
+  'salutations', 'aloha', 'ahoy', 'hola', 'gday', "g'day", 'wagwan',
+  'sup', 'wassup', 'whassup', 'wussup', 'wazzup', 'whaddup', 'whatup',
+  // "what's up Spidey" / "what's good Spidey" decompose to these
+  'what', 'whats', 'up',
+  // casual acknowledgments used vocatively ("alright Spidey, let's go")
+  'alright', 'alrighty', 'aight', 'ayy', 'ay', 'aye', 'ey', 'ayo', 'eyo', 'oi',
+  // time-of-day greetings
+  'good', 'morning', 'mornin', 'afternoon', 'evening', 'evenin', 'night', 'goodnight', 'day',
+  // politeness and address
+  'excuse', 'me', 'pardon', 'sorry', 'apologies', 'please', 'thanks', 'mister',
+]);
+
+// Saying just the NAME must wake him. A two-word phrase is configured ("hey
+// spidey") because that is what the gauntlet measured, but requiring both words
+// meant a plain "Spidey?" did nothing at all — the 2026-08-11 event log shows
+// zero wakes across a whole evening of trying, and os.toml already claimed the
+// bare name worked. It does now.
+//
+// The bare form is a per-name ALLOWLIST, never a general rule, because this is
+// exactly where the old name died: bare "ice" is a sound sitting inside
+// nice/price/advice/"I see", and it woke her about once per 30 ambient
+// sentences (2026-08-08). So a name only earns a bare line if it is not
+// something English speech produces by accident.
+//
+// Note what is deliberately ABSENT: "spider" and "speedy". They are accepted as
+// mishearings of the two-word phrase (a lead-in still guards them), but alone
+// they are ordinary words — "Spider-Man is on tonight" must not wake him.
+const BARE_WAKE_FORMS = {
+  spidey: ['spidey', 'spidy', 'spiddy', 'spidee', 'spiday', 'spide', 'spitey', 'spidney'],
+  jarvis: ['jarvis', 'jarvus', 'jarves', 'jervis', 'javis', 'jarbis'],
+};
+
+/**
+ * May this name wake him on its own? The keyword spotter asks too (keywords.js),
+ * so the acoustic and text halves stay in step: writing a bare keyword line for
+ * a name this rejects would just mint spotter hits that verification always
+ * throws away.
+ */
+export function isBareWakeSafe(name) {
+  return Object.hasOwn(BARE_WAKE_FORMS, normWord(name));
+}
+
+/**
+ * The word-sequences that count as a wake, as arrays of per-word predicates:
+ * the configured phrase first, then the bare name when that name is safe alone.
+ * Tried in order, so the longer phrase always wins where both could match.
+ */
+function wakeCandidates(wake, loose) {
+  const words = String(wake).toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return [];
+  const seqs = [words.map((w) => (tok) => matchesWakeWord(tok, w, { loose }))];
+  const bare = BARE_WAKE_FORMS[words[words.length - 1]];
+  if (words.length > 1 && bare) seqs.push([(tok) => bare.includes(normWord(tok))]);
+  return seqs;
+}
 
 /**
  * Does this transcript START with the wake word (after optional lead-ins)?
@@ -271,45 +352,55 @@ const WAKE_LEADINS = new Set(['hey', 'hi', 'yo', 'ok', 'okay', 'oh', 'um', 'uh',
  */
 export function matchWakePrefix(text, wake = 'spidey', { loose = false } = {}) {
   let s = String(text || '').trim();
-  const wakeWords = String(wake).toLowerCase().split(/\s+/).filter(Boolean);
-  if (!wakeWords.length) return { matched: false, rest: s };
+  const candidates = wakeCandidates(wake, loose);
+  if (!candidates.length) return { matched: false, rest: s };
   const TOKEN = /^([A-Za-z']+)[,.!?;:]*\s*/;
+
+  // Consume one complete wake sequence at the head of `str`, or return null.
+  // A multi-word phrase must match ALL of its words — the first word alone
+  // ("hey there buddy") is NOT a wake — so each candidate is tried
+  // tentatively and an incomplete tail consumes nothing.
+  const consume = (str) => {
+    for (const seq of candidates) {
+      let rest = str;
+      let ok = true;
+      for (const isWord of seq) {
+        const t = rest.match(TOKEN);
+        if (t && isWord(t[1])) rest = rest.slice(t[0].length);
+        else { ok = false; break; }
+      }
+      if (ok) return rest;
+    }
+    return null;
+  };
+
   let matched = false;
   for (let guard = 0; guard < 4; guard++) {
     const m = s.match(TOKEN);
     if (!m) break;
-    const word = m[1];
-    if (matchesWakeWord(word, wakeWords[0], { loose })) {
-      // A multi-word wake phrase ("hey ice" configured) must match ALL of its
-      // words — the first word alone ("hey there buddy") is NOT a wake. The
-      // phrase is consumed tentatively; on an incomplete tail nothing matches.
-      let rest = s.slice(m[0].length);
-      let complete = true;
-      for (let i = 1; i < wakeWords.length; i++) {
-        const t = rest.match(TOKEN);
-        if (t && matchesWakeWord(t[1], wakeWords[i], { loose })) rest = rest.slice(t[0].length);
-        else { complete = false; break; }
-      }
-      if (!complete) break;
-      s = rest;
+    const after = consume(s);
+    if (after !== null) {
+      s = after;
       matched = true;
       continue; // tolerate a doubled name ("Spidey. Spidey, do X")
     }
-    if (!matched && WAKE_LEADINS.has(normWord(word))) {
-      // Consume lead-ins ONLY when the name actually follows them. Natural
-      // speech stacks them ("okay so, hey Spidey…"), so a short run is scanned —
-      // but nothing is consumed unless the name is at the end of that run, so
-      // "hey there buddy" still matches nothing.
+    if (!matched && WAKE_OPENERS.has(normWord(m[1]))) {
+      // Consume openers ONLY when the name actually follows them. Natural
+      // speech stacks them ("okay so, hey what's up Spidey…"), so a short run
+      // is scanned — but nothing is consumed unless the name is at the end of
+      // that run, so "hey there buddy" still matches nothing. The budget (1
+      // opener consumed above the loop + up to 4 in it) admits four-word
+      // greetings like "oh hey good morning Spidey" and no more.
       let rest = s.slice(m[0].length);
       let ok = false;
-      for (let lead = 0; lead < 3; lead++) {
+      for (let lead = 0; lead < 4; lead++) {
+        const hit = consume(rest);
+        if (hit !== null) { rest = hit; ok = true; break; }
         const n = rest.match(TOKEN);
-        if (!n) break;
-        if (matchesWakeWord(n[1], wakeWords[0], { loose })) { ok = true; break; }
-        if (!WAKE_LEADINS.has(normWord(n[1]))) break;
+        if (!n || !WAKE_OPENERS.has(normWord(n[1]))) break;
         rest = rest.slice(n[0].length);
       }
-      if (ok) { s = rest; continue; }
+      if (ok) { s = rest; matched = true; continue; }
     }
     break;
   }
@@ -335,14 +426,46 @@ export function matchWakePrefix(text, wake = 'spidey', { loose = false } = {}) {
  */
 export function containsWakePhrase(text, wake = 'spidey', { loose = false } = {}) {
   const words = String(text || '').trim().split(/\s+/).filter(Boolean);
-  const wakeWords = String(wake).toLowerCase().split(/\s+/).filter(Boolean);
-  if (!wakeWords.length || words.length < wakeWords.length) return false;
-  for (let i = 0; i + wakeWords.length <= words.length; i++) {
-    let all = true;
-    for (let j = 0; j < wakeWords.length; j++) {
-      if (!matchesWakeWord(words[i + j], wakeWords[j], { loose })) { all = false; break; }
+  // The bare name counts here too, or the bare-name keyword line added in
+  // keywords.js could never survive two-stage verification: the spotter would
+  // hear "Spidey", the STT pass would demand "hey spidey", and every one of
+  // those wakes would be rejected.
+  const candidates = wakeCandidates(wake, loose);
+  if (!candidates.length) return false;
+  for (const seq of candidates) {
+    if (words.length < seq.length) continue;
+    for (let i = 0; i + seq.length <= words.length; i++) {
+      let all = true;
+      for (let j = 0; j < seq.length; j++) {
+        if (!seq[j](words[i + j])) { all = false; break; }
+      }
+      if (!all) continue;
+      // The multi-word PHRASE is position-free on adjacency alone: two words
+      // in sequence is strong evidence, and the pre-roll routinely opens on
+      // the tail of prior noise (see the function comment).
+      //
+      // The BARE name is one common-ish sound, so adjacency alone is nothing —
+      // the name inside ANY sentence would confirm, and third-person speech
+      // is full of it ("It's Spidey!", "the Spidey feature", TV audio). For a
+      // bare hit the token right before the name must be a conversational
+      // opener — the same discipline matchWakePrefix applies, relaxed to one
+      // token because the pre-roll is a fragment. Measured live 2026-08-11:
+      // the user's own dictation "…the Spidey feature…" woke him through
+      // exactly this hole.
+      //
+      // A WINDOW-INITIAL name (no preceding token) is also accepted, but only
+      // with at most one trailing token. The spotter's verdict lags the name
+      // by a beat, so a genuine "Spidey." / "Spidey, what…" window reads
+      // "spidey" or "spidey what" — while a third-person clause whose telltale
+      // opener scrolled OUT of the ~1.2s window reads "spidey can do that"
+      // (gauntlet-caught: "Yeah, Spidey can do that." in af_heart woke as a
+      // tail-truncated "spidey can do…"). Longer one-breath commands the
+      // trailing cap rejects here are still caught by the idle wake-net,
+      // which sees the WHOLE utterance and its opener.
+      if (seq.length > 1) return true;
+      if (i === 0 && words.length - seq.length <= 1) return true;
+      if (i > 0 && WAKE_OPENERS.has(normWord(words[i - 1]))) return true;
     }
-    if (all) return true;
   }
   return false;
 }
