@@ -140,7 +140,7 @@ export default function Settings() {
             <span>Show developer tabs (Agent, Brain, Usage, Events) in the sidebar</span>
           </label>
           <p className="muted" style={{ marginTop: 6, fontSize: 12.5 }}>
-            These are backend/debug views. Jarvis is always available under OS ▸ ◆ Jarvis.
+            These are backend/debug views. Spidey is always available under OS ▸ ◆ Spidey.
             The routes stay reachable by URL even when hidden.
           </p>
         </Card>

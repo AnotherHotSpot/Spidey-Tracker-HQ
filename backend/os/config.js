@@ -209,11 +209,15 @@ const DEFAULTS = {
     require_face: false,
   },
   face: {
-    // The holographic Jarvis face (Spider-Man head at frontend/public/models/,
-    // cropped from the Brand New Day model by scripts/make-spidey-head.mjs).
-    theme: 'spidey',          // the one and only look (BND red/blue)
-    model_path: '/models/spiderman.glb',
-    attribution: 'Spider-Man: Brand New Day suit — fan model via Sketchfab',
+    // The /jarvis full-screen agent stage: a comic-book panel that renders a
+    // character model from frontend/public/models/. Model files are gitignored
+    // (per-machine, often licensed) — supply your own rigged .glb; a procedural
+    // stand-in draws until you do.
+    theme: 'spidey',
+    model_path: '/models/spidey.glb',
+    // On-screen credit for the model YOU supply. Empty by default (nothing is
+    // bundled); set it to honor your model's license before sharing.
+    attribution: '',
   },
   brain: {
     enabled: true,

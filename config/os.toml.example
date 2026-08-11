@@ -239,8 +239,9 @@ nightly = "23 3 * * *"        # cron for the nightly distillation
 # v1.1.0 rewrite; holoRenderer.js hardcodes CHAR.url. Kept so old configs parse.
 theme = "spidey"                  # the one look (comic-panel red/navy)
 model_path = "/models/spidey.glb"
-# On-screen credit for the face model. Shown in the UI.
-attribution = "Spider-Man: Brand New Day suit - fan model via Sketchfab"
+# On-screen credit for the model YOU supply (gitignored, not bundled). Empty by
+# default; set it to honor your model's license before sharing.
+attribution = ""
 
 # Voice-activated protocols: say "Activate <name> Protocol". Content, All Ears,
 # and Study are harmless toggles (also flippable in the Jarvis Settings tab).

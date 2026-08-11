@@ -136,7 +136,7 @@ export default function JarvisSettings() {
         {msg && <Badge>{msg}</Badge>}
       </div>
       <p className="jset-intro">
-        Tune how Jarvis behaves and what he can reach. Changes save to <code>config/os.toml</code> and take
+        Tune how Spidey behaves and what he can reach. Changes save to <code>config/os.toml</code> and take
         effect on his next turn — no restart. Every change is recorded in <code>/os/events</code>.
       </p>
 
@@ -246,7 +246,7 @@ export default function JarvisSettings() {
           {armExec && (
             <div className="jset-card" style={{ marginTop: 10, borderColor: 'var(--warn)' }}>
               <p style={{ margin: '0 0 10px' }}>
-                <strong>⚠ Arm command execution?</strong> Jarvis will be able to run shell commands on your
+                <strong>⚠ Arm command execution?</strong> Spidey will be able to run shell commands on your
                 machine. He still asks before each one, and it stays blocked in any chat that has touched the
                 web — but this is genuine arbitrary code execution.
               </p>
