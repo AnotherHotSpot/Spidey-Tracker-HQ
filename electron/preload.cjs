@@ -7,4 +7,9 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('hqDesktop', {
   toggleFullscreen: () => ipcRenderer.invoke('toggle-fullscreen'),
   isFullscreen: () => ipcRenderer.invoke('is-fullscreen'),
+  // Résumé export. window.print() cannot suppress Chromium's URL/date
+  // header-and-footer, which lands on every printed page of an otherwise clean
+  // document; printToPDF can. The renderer falls back to window.print() when
+  // this bridge isn't there (i.e. in a plain browser).
+  savePdf: (opts) => ipcRenderer.invoke('save-pdf', opts),
 });

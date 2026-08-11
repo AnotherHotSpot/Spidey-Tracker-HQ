@@ -54,14 +54,14 @@ test('parseLocation strips state + ZIP off the geocoder query', () => {
 
 test('pickResult disambiguates city matches by region hint', () => {
   const results = [
-    { name: 'Springfield', admin1: 'Illinois', country_code: 'US', latitude: 39.8, longitude: -89.6 },
-    { name: 'Springfield', admin1: 'Massachusetts', country_code: 'US', latitude: 42.1, longitude: -72.6 },
+    { name: 'Springfield', admin1: 'Illinois', country_code: 'US', latitude: 39.78, longitude: -89.65 },
+    { name: 'Springfield', admin1: 'Missouri', country_code: 'US', latitude: 37.22, longitude: -93.3 },
   ];
-  assert.equal(pickResult(results, 'IL').admin1, 'Illinois');            // abbreviation
-  assert.equal(pickResult(results, 'Massachusetts').admin1, 'Massachusetts'); // full name
-  assert.equal(pickResult(results, 'MA').admin1, 'Massachusetts');
-  assert.equal(pickResult(results, '').admin1, 'Illinois');              // no hint -> top hit
-  assert.equal(pickResult(results, 'ZZ').admin1, 'Illinois');            // no match -> top hit
+  assert.equal(pickResult(results, 'IL').admin1, 'Illinois');        // abbreviation
+  assert.equal(pickResult(results, 'Missouri').admin1, 'Missouri');  // full name
+  assert.equal(pickResult(results, 'MO').admin1, 'Missouri');
+  assert.equal(pickResult(results, '').admin1, 'Illinois');          // no hint -> top hit
+  assert.equal(pickResult(results, 'ZZ').admin1, 'Illinois');        // no match -> top hit
   assert.equal(pickResult([], 'IL'), null);
 });
 

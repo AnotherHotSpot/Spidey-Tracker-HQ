@@ -36,10 +36,10 @@ export const MODELS = {
     file: 'silero_vad.onnx',
   },
   stt: {
-    dir: 'sherpa-onnx-whisper-base.en',
-    url: `${RELEASES}/asr-models/sherpa-onnx-whisper-base.en.tar.bz2`,
+    dir: 'sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-non-streaming',
+    url: `${RELEASES}/asr-models/sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-non-streaming.tar.bz2`,
     archive: true,
-    check: 'base.en-tokens.txt',
+    check: 'tokens.txt',
   },
   tts: {
     dir: `vits-piper-${TTS_VOICE}`,
@@ -63,9 +63,10 @@ export function modelPaths() {
     },
     vad: path.join(MODELS_DIR, 'silero_vad.onnx'),
     stt: {
-      encoder: path.join(stt, 'base.en-encoder.int8.onnx'),
-      decoder: path.join(stt, 'base.en-decoder.int8.onnx'),
-      tokens: path.join(stt, 'base.en-tokens.txt'),
+      encoder: path.join(stt, 'encoder.int8.onnx'),
+      decoder: path.join(stt, 'decoder.int8.onnx'),
+      joiner: path.join(stt, 'joiner.int8.onnx'),
+      tokens: path.join(stt, 'tokens.txt'),
     },
     tts: {
       model: path.join(tts, `${TTS_VOICE}.onnx`),

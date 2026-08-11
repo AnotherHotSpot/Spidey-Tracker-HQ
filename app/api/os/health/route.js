@@ -30,7 +30,7 @@ export async function GET() {
       ? { enabled: true, write: cfg.agent.system.allow_write, exec: cfg.agent.system.allow_exec }
       : { enabled: false },
     vault: cfg.vault.path ? 'configured' : 'not_configured',
-    face_theme: cfg.face?.theme || 'holo',
+    face_theme: cfg.face?.theme || 'spidey',
     face_attribution: cfg.face?.attribution || '',
   });
 }

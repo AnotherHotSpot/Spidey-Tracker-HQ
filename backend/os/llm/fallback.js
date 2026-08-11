@@ -1,10 +1,8 @@
-// The fallback lane: HQ's second way to reach a model, for when Claude is
-// unreachable (no subscription, login expired, API down) or when the user
-// deliberately wants another brain (a local Ollama model, ChatGPT, Gemini).
-// ON by default in this distribution, in mode "auto" targeting a local
-// Ollama: with a Claude login this lane never fires; without one, Jarvis
-// still works — fully local, no cloud, no account. [llm.fallback] in
-// config/os.toml turns it off or retargets it.
+// The fallback lane: HQ's OPT-IN second way to reach a model, for when Claude
+// is unreachable (login expired, API down) or when the user deliberately wants
+// another brain (a local Ollama model, ChatGPT, Gemini). OFF by default —
+// [llm.fallback] in config/os.toml turns it on; until then HQ keeps its
+// original invariant (one provider, the Claude subscription).
 //
 // One protocol covers every target: the OpenAI chat-completions API, which
 // OpenAI speaks natively, Gemini exposes at its /openai compatibility path,
@@ -283,6 +281,7 @@ export async function runFallbackTurn({
   abortController,
   plain = false,
   fetchImpl, // tests inject a fake fetch; production uses the global
+  trace, // optional latency trace (backend/os/trace.js) — instrumentation only
 }) {
   const cfg = getOsConfig();
   const provider = resolveProvider();
@@ -317,12 +316,21 @@ export async function runFallbackTurn({
   let numTurns = 0;
   let hitCap = false;
 
+  trace?.note({ lane: `fallback:${provider.name}`, model, expertise: domain });
   try {
     for (;;) {
       if (numTurns >= cap) { hitCap = true; break; }
+      // One HTTP round trip to the local/remote endpoint. On the Ollama lane
+      // this is where nearly all of a turn's time lives, and a second round
+      // trip after a tool call doubles it — so each is its own span.
+      const turnSpan = trace?.begin('model.turn', { n: numTurns + 1, provider: provider.name });
       const { message, usage, finish: f } = await chatOnce({
         provider, model, messages: msgs, tools,
         maxTokens: cfg.agent.max_tokens, signal, onText, fetchImpl,
+      });
+      turnSpan?.end({
+        tool_calls: message.tool_calls?.length || 0,
+        output_tokens: usage.completion_tokens || 0,
       });
       numTurns += 1;
       usageTotal.input_tokens += usage.prompt_tokens || 0;
@@ -333,9 +341,11 @@ export async function runFallbackTurn({
         for (const call of message.tool_calls) {
           const name = call.function?.name || '';
           toolCallNames.push(name);
+          const span = trace?.begin(`tool:${name}`, { lane: 'fallback' });
           const resultText = await executeGatedTool({
             name, rawArgs: call.function?.arguments, canUseTool, onToolStart, sessionTag, signal,
           });
+          span?.end();
           msgs.push({ role: 'tool', tool_call_id: call.id || name, content: resultText });
         }
         continue;

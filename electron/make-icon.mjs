@@ -1,6 +1,6 @@
-// Generates the app icon (ember ◈ on a dark rounded square) with no external
-// tooling — draws pixels, encodes a PNG, and wraps it in an ICO. Produces
-// electron/icon.png (window/taskbar) and electron/icon.ico (Windows shortcut).
+// Generates the app icon (spidey-red ◈ on a dark navy rounded square) with no
+// external tooling — draws pixels, encodes a PNG, and wraps it in an ICO.
+// Produces electron/icon.png (window/taskbar) and electron/icon.ico (shortcut).
 import zlib from 'node:zlib';
 import { writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -16,8 +16,8 @@ const set = (x, y, r, g, b, a) => {
 const lerp = (a, b, t) => Math.round(a + (b - a) * t);
 
 const cx = 128, cy = 128;
-const top = [255, 178, 74];   // #FFB24A
-const bot = [226, 64, 31];    // #E2401F
+const top = [255, 90, 102];   // #FF5A66 — light spidey red
+const bot = [225, 31, 47];    // #E11F2F — deep red
 const dOut = 86, dIn = 30;
 const pad = 6, r = 54;
 
@@ -34,14 +34,14 @@ for (let y = 0; y < S; y++) {
   for (let x = 0; x < S; x++) {
     if (!insideRounded(x, y)) { set(x, y, 0, 0, 0, 0); continue; }
     const vt = y / S;
-    let R = lerp(32, 18, vt), G = lerp(14, 8, vt), B = lerp(10, 6, vt); // warm dark bg
+    let R = lerp(16, 8, vt), G = lerp(19, 10, vt), B = lerp(42, 22, vt); // navy dark bg
     const md = Math.abs(x - cx) + Math.abs(y - cy);
     if (md <= dOut && md >= dIn) {
       const t = (y - (cy - dOut)) / (2 * dOut);
       R = lerp(top[0], bot[0], t); G = lerp(top[1], bot[1], t); B = lerp(top[2], bot[2], t);
     } else if (md > dOut && md < dOut + 9) {
-      const a = ((dOut + 9 - md) / 9) * 0.55; // ember glow around the diamond
-      R = lerp(R, 255, a); G = lerp(G, 120, a); B = lerp(B, 60, a);
+      const a = ((dOut + 9 - md) / 9) * 0.55; // red glow around the diamond
+      R = lerp(R, 255, a); G = lerp(G, 70, a); B = lerp(B, 85, a);
     }
     set(x, y, R, G, B, 255);
   }

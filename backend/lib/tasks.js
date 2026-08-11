@@ -15,6 +15,27 @@ export const FIELDS = [
 ];
 
 const REPEATS = new Set(['daily', 'weekly', 'monthly']);
+const PRIORITIES = new Set(['low', 'med', 'high']);
+const STATUSES = new Set(['open', 'done']);
+
+/**
+ * Reject enum values the rest of HQ cannot act on. Without this a typo'd
+ * `repeat: 'fortnightly'` was stored verbatim and then silently never
+ * repeated — the task looked recurring in the UI and simply wasn't.
+ * Returns an error string, or null when the input is fine.
+ */
+export function validateTask(input = {}) {
+  if (input.repeat != null && input.repeat !== 'none' && !REPEATS.has(input.repeat)) {
+    return `repeat must be one of none, ${[...REPEATS].join(', ')}`;
+  }
+  if (input.priority != null && input.priority !== '' && !PRIORITIES.has(input.priority)) {
+    return `priority must be one of ${[...PRIORITIES].join(', ')}`;
+  }
+  if (input.status != null && input.status !== '' && !STATUSES.has(input.status)) {
+    return `status must be one of ${[...STATUSES].join(', ')}`;
+  }
+  return null;
+}
 
 // Advance a due date ('YYYY-MM-DD' or 'YYYY-MM-DD HH:MM') by one repeat step.
 function stepDue(due, repeat) {
@@ -40,16 +61,25 @@ export function spawnNextOccurrence(task) {
   const today = dateStr();
   let next = stepDue(task.due_date, task.repeat);
   while (next.slice(0, 10) < today) next = stepDue(next, task.repeat);
+  // class_id is part of the identity: two classes can both have a weekly
+  // "Reading" due the same day, and they are not the same chore.
   const dupe = db
-    .prepare(`SELECT 1 FROM tasks WHERE status = 'open' AND title = ? AND repeat = ? AND due_date = ?`)
-    .get(task.title, task.repeat, next);
+    .prepare(
+      `SELECT 1 FROM tasks
+        WHERE status = 'open' AND title = ? AND repeat = ? AND due_date = ?
+          AND class_id IS ?`
+    )
+    .get(task.title, task.repeat, next, task.class_id ?? null);
   if (dupe) return null;
   const id = db
     .prepare(
-      `INSERT INTO tasks (title, due_date, priority, class_id, notes, reminder_lead, repeat)
-       VALUES (?,?,?,?,?,?,?)`
+      `INSERT INTO tasks (title, due_date, priority, class_id, notes, reminder_lead, repeat, spawned_from)
+       VALUES (?,?,?,?,?,?,?,?)`
     )
-    .run(task.title, next, task.priority, task.class_id, task.notes, task.reminder_lead, task.repeat)
+    .run(
+      task.title, next, task.priority, task.class_id, task.notes, task.reminder_lead, task.repeat,
+      task.id ?? null
+    )
     .lastInsertRowid;
   emit({
     source: 'tasks', kind: 'task.created', actor: 'system',
@@ -57,6 +87,30 @@ export function spawnNextOccurrence(task) {
     payload: { title: task.title, due_date: next, repeat: task.repeat, spawned_from: task.id },
   });
   return db.prepare('SELECT * FROM tasks WHERE id = ?').get(id);
+}
+
+/**
+ * Undo of spawnNextOccurrence, for when a completion is taken back.
+ *
+ * Completing a repeating task creates its follow-up; reopening it used to
+ * leave that follow-up behind, so an accidental tick-then-untick left TWO open
+ * copies of the same chore on adjacent days. Only an untouched auto-spawn is
+ * removed — still open, still linked, still carrying the same title — so a
+ * follow-up the user has since renamed or worked on is never destroyed.
+ */
+export function unspawnNextOccurrence(task) {
+  if (!task?.id) return null;
+  const child = db
+    .prepare(`SELECT * FROM tasks WHERE spawned_from = ? AND status = 'open' AND title = ?`)
+    .get(task.id, task.title);
+  if (!child) return null;
+  db.prepare('DELETE FROM tasks WHERE id = ?').run(child.id);
+  emit({
+    source: 'tasks', kind: 'task.deleted', actor: 'system',
+    ref: { type: 'task', id: child.id },
+    payload: { title: child.title, due_date: child.due_date, reason: 'completion undone' },
+  });
+  return child;
 }
 
 export function normalize(body) {

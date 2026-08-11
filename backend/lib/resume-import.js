@@ -12,11 +12,23 @@
 // résumé is created with the raw text in an "Imported" prose section, so the
 // user's content is always in HQ and editable by hand. Losing their upload
 // because the LLM hiccuped would be the worst outcome.
-import { db } from '../db.js';
+//
+// NOTE ON THE PROMPT: the model is asked for the flat, generic entry vocabulary
+// ({title, organization, dates, bullets}) — NOT the typed Reactive-Resume-v5
+// shape the document actually stores. Deliberate: one vocabulary is far more
+// reliably produced than twelve typed ones, and toV5Document() does the typing
+// with the same tested mapping the migration uses.
+//
+// extractText and extractJsonObject are ALSO imported by
+// backend/lib/syllabus-import.js — they are the shared document-reading path,
+// so don't rename them or change their signatures.
 import { runAgentTurn } from '../os/llm/client.js';
 import { getOsConfig } from '../os/config.js';
 import { emit } from '../os/events.js';
-import { createResume, getFullResume, addEntry } from './resume.js';
+import { createResume, getFullResume } from './resume.js';
+import { legacyToV5, applyLegacyStyle } from './resume/migrate.js';
+import { safeDoc, defaultResumeData } from '../../lib/resume/schema.js';
+import { textToHtml } from '../../lib/resume/html.js';
 
 const MAX_TEXT = 60000; // a résumé is ~2 pages; this is a generous ceiling
 
@@ -81,7 +93,11 @@ Rules:
 - For Skills, make each group an entry: title = the group ("Languages"), bullets = the items.
 - Bullets are the achievement lines verbatim — do not rewrite, summarize, or embellish them.
 - "current": true only when the text says Present/Current/Now.
-- Dates stay exactly as written. Do not normalize them.`;
+- Dates stay exactly as written. Do not normalize them.
+
+Additionally, when the source gives visual clues (a PDF's fonts/layout often survive in the extracted text as spacing and casing), add a best-effort "style" object at the top level — omit any key you cannot infer:
+{"style": {"font": "serif" or "sans", "accent": "#RRGGBB if a non-black accent color is likely", "centered": true if the name/contact header is centered, "caps": true if section headings are ALL-CAPS, "dense": true if the layout is tightly packed}}
+Never invent an accent color — omit it unless the text/markup indicates one.`;
 
 /** Pull the first balanced {...} object out of a model reply. */
 export function extractJsonObject(text) {
@@ -111,59 +127,120 @@ export async function structureText(text, { deps } = {}) {
 
 const str = (v) => (typeof v === 'string' && v.trim() ? v.trim() : null);
 
+// The LEGACY preset ids (pre-port). matchTemplate still speaks them because the
+// model's style hints are coarse — serif/sans/centered/dense — and these five
+// names capture that better than the ported template names do. applyLegacyStyle
+// in ./resume/migrate.js maps them onto real v5 templates, so this list is an
+// intermediate vocabulary, not something the UI ever shows.
+export const TEMPLATE_IDS = ['classic', 'modern', 'elegant', 'compact', 'minimal'];
+
+/**
+ * Map the model's loose style hints onto the nearest preset template, so an
+ * imported résumé opens already LOOKING like the document that was uploaded.
+ * Returns a style object for the resumes.style column ({} when hint-less).
+ */
+export function matchTemplate(hints) {
+  if (!hints || typeof hints !== 'object') return {};
+  const serif = hints.font === 'serif';
+  const sans = hints.font === 'sans';
+  // Validate the accent BEFORE it can steer the template pick — "blue-ish"
+  // must count as no accent at all.
+  const rawAccent = str(hints.accent);
+  const accent = rawAccent && /^#[0-9a-f]{6}$/i.test(rawAccent) ? rawAccent.toLowerCase() : null;
+  let template = null;
+  if (serif) template = hints.centered ? 'elegant' : 'classic';
+  else if (sans) template = hints.dense ? 'compact' : (accent ? 'modern' : 'minimal');
+  else if (hints.dense) template = 'compact';
+  else if (hints.centered) template = 'elegant';
+  const style = {};
+  if (template && TEMPLATE_IDS.includes(template)) style.template = template;
+  if (accent) style.accent = accent;
+  return style;
+}
+
+/**
+ * Is this already a Reactive Resume v5 document? Detected structurally rather
+ * than by a version field, because rxresu.me's own export has no version marker.
+ */
+export const isV5Document = (o) =>
+  !!o && typeof o === 'object'
+  && !!o.basics && typeof o.basics === 'object'
+  && !!o.sections && typeof o.sections === 'object' && !Array.isArray(o.sections);
+
+/**
+ * A JSON file the user dropped on the page → a v5 document.
+ *
+ * Three shapes arrive here and all three must work:
+ *   - a rxresu.me v5 export (or our own): already a document, just repair it,
+ *   - HQ's pre-port export, or the model's reply: the generic entry vocabulary
+ *     ({full_name, links, sections:[{kind,title,entries}]}), which is exactly
+ *     what legacyToV5 converts,
+ *   - anything else: repaired into an empty document rather than throwing.
+ */
+export function toV5Document(parsed) {
+  if (isV5Document(parsed)) return safeDoc(parsed);
+
+  // Normalise the loose model output BEFORE conversion — this is untrusted
+  // generated JSON, so every field is coerced and junk is dropped, not trusted.
+  const legacy = {
+    full_name: str(parsed?.full_name), headline: str(parsed?.headline),
+    email: str(parsed?.email), phone: str(parsed?.phone), location: str(parsed?.location),
+    links: Array.isArray(parsed?.links)
+      ? parsed.links.filter((l) => l && (str(l.url) || str(l.label)))
+        .map((l) => ({ label: str(l.label) || '', url: str(l.url) || '' }))
+      : [],
+    style: {},
+    sections: (Array.isArray(parsed?.sections) ? parsed.sections : []).flatMap((s) => {
+      const title = str(s?.title);
+      if (!title) return [];                       // a section with no heading is unusable
+      const kind = s?.kind === 'text' ? 'text' : 'entries';
+      return [{
+        title, kind, body: kind === 'text' ? str(s.body) : null,
+        entries: (Array.isArray(s?.entries) ? s.entries : []).flatMap((e) => {
+          if (!e || (!str(e.title) && !str(e.organization))) return [];
+          return [{
+            title: str(e.title) ?? str(e.organization),
+            organization: str(e.organization),
+            location: str(e.location),
+            start_date: str(e.start_date),
+            end_date: str(e.end_date),
+            current: e.current === true,
+            bullets: (Array.isArray(e.bullets) ? e.bullets : []).map(str).filter(Boolean),
+          }];
+        }),
+      }];
+    }),
+  };
+
+  const doc = legacyToV5(legacy);
+  // `style` is either our own export's style object (a known template id) or the
+  // model's loose visual hints (font/centered/caps/dense) — matchTemplate reads
+  // the hints, and applyLegacyStyle maps the legacy preset onto v5 metadata.
+  const style = parsed?.style && TEMPLATE_IDS.includes(parsed.style.template)
+    ? parsed.style
+    : matchTemplate(parsed?.style);
+  return safeDoc(applyLegacyStyle(doc, style));
+}
+
 /**
  * Build a résumé from a parsed structure. Defensive on purpose: the input is
  * model output, so every field is validated/coerced and anything unexpected is
  * dropped rather than trusted.
  */
 export function buildFromStructure(parsed, label) {
-  const { id } = createResume({ label, seedDefaults: false });
-  db.prepare(
-    `UPDATE resumes SET full_name=?, headline=?, email=?, phone=?, location=?, links=?,
-       updated_at = datetime('now') WHERE id = ?`
-  ).run(
-    str(parsed.full_name), str(parsed.headline), str(parsed.email), str(parsed.phone), str(parsed.location),
-    JSON.stringify(
-      Array.isArray(parsed.links)
-        ? parsed.links.filter((l) => l && (str(l.url) || str(l.label)))
-            .map((l) => ({ label: str(l.label) || '', url: str(l.url) || '' }))
-        : []
-    ),
-    id
-  );
-
-  const secIns = db.prepare(
-    'INSERT INTO resume_sections (resume_id, kind, title, body, sort_order) VALUES (?,?,?,?,?)'
-  );
-  const sections = Array.isArray(parsed.sections) ? parsed.sections : [];
-  let order = 0;
-  for (const s of sections) {
-    const title = str(s?.title);
-    if (!title) continue;
-    const kind = s?.kind === 'text' ? 'text' : 'entries';
-    const secId = secIns.run(id, kind, title, kind === 'text' ? str(s.body) : null, order++).lastInsertRowid;
-    if (kind !== 'entries') continue;
-    for (const e of Array.isArray(s.entries) ? s.entries : []) {
-      if (!e || (!str(e.title) && !str(e.organization))) continue;
-      addEntry(secId, {
-        title: str(e.title) ?? str(e.organization),
-        organization: str(e.organization),
-        location: str(e.location),
-        start_date: str(e.start_date),
-        end_date: str(e.end_date),
-        current: e.current === true,
-        bullets: (Array.isArray(e.bullets) ? e.bullets : []).map(str).filter(Boolean),
-      });
-    }
-  }
+  const { id } = createResume({ label, data: toV5Document(parsed) });
   return id;
 }
 
 /** The raw-text fallback: never lose the user's upload to a bad model reply. */
 export function buildFallback(text, label) {
-  const { id } = createResume({ label, seedDefaults: false });
-  db.prepare('INSERT INTO resume_sections (resume_id, kind, title, body, sort_order) VALUES (?,?,?,?,?)')
-    .run(id, 'text', 'Imported', text.slice(0, MAX_TEXT), 0);
+  const doc = defaultResumeData();
+  doc.summary.title = 'Imported';
+  doc.summary.content = textToHtml(text.slice(0, MAX_TEXT));
+  // Only the summary has content, so only the summary goes on the page —
+  // otherwise the sheet is a wall of empty section headings.
+  doc.metadata.layout.pages = [{ fullWidth: false, main: ['summary'], sidebar: [] }];
+  const { id } = createResume({ label, data: doc });
   return id;
 }
 

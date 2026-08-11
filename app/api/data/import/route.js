@@ -1,6 +1,6 @@
 import { db } from '@/backend/db';
 import { makeBackup } from '@/backend/lib/backup';
-import { TABLES } from '@/backend/lib/ics';
+import { tablesPresent } from '@/backend/lib/ics';
 import { json, err, body } from '@/lib/http';
 
 export const runtime = 'nodejs';
@@ -15,7 +15,10 @@ export async function POST(req) {
   // node:sqlite has no .transaction() — BEGIN/COMMIT/ROLLBACK by hand.
   db.exec('BEGIN');
   try {
-    for (const t of TABLES) {
+    // An export from an older HQ can name tables this database no longer has
+    // (map_items, the pre-migration résumé tables). Skipping them beats a
+    // rolled-back import that restores nothing.
+    for (const t of tablesPresent(db)) {
       if (!Array.isArray(data.tables[t])) continue;
       db.exec(`DELETE FROM ${t};`);
       const rows = data.tables[t];

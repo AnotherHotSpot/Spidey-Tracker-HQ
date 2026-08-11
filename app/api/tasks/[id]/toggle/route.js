@@ -1,6 +1,6 @@
 import { db } from '@/backend/db';
 import { recordTaskDone, removeTaskDone } from '@/backend/lib/activity';
-import { spawnNextOccurrence, getTask } from '@/backend/lib/tasks';
+import { spawnNextOccurrence, unspawnNextOccurrence, getTask } from '@/backend/lib/tasks';
 import { json, err } from '@/lib/http';
 
 export const runtime = 'nodejs';
@@ -20,6 +20,8 @@ export async function POST(req, { params }) {
     spawnNextOccurrence(updated);
     recordTaskDone(updated);
   } else {
+    // Undoing the completion also undoes what it created.
+    unspawnNextOccurrence(updated);
     removeTaskDone(updated.id);
   }
   return json(updated);

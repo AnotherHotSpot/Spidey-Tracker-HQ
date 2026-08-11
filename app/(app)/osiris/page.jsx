@@ -10,7 +10,7 @@ import { Card } from '@/components/ui/card';
 const OsirisConsole = dynamic(() => import('@/components/osiris/OsirisConsole'), {
   ssr: false,
   loading: () => (
-    <Card className="text-muted-foreground" style={{ margin: 24 }}>Loading OSIRIS…</Card>
+    <Card className="text-muted-foreground" style={{ margin: 24 }}>Loading Spidey Map…</Card>
   ),
 });
 

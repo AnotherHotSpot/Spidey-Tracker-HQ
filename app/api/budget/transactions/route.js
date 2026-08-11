@@ -1,5 +1,5 @@
 import { db } from '@/backend/db';
-import { insertTx, checkBudgetAlert, getTx } from '@/backend/lib/budget';
+import { insertTx, checkBudgetAlert, getTx, validateTx } from '@/backend/lib/budget';
 import { recordActivity } from '@/backend/lib/activity';
 import { json, err, q, body } from '@/lib/http';
 
@@ -17,6 +17,8 @@ export async function GET(req) {
 export async function POST(req) {
   const t = await body(req);
   if (!t.date || t.amount == null) return err('date and amount required');
+  const invalid = validateTx(t);
+  if (invalid) return err(invalid);
   const id = insertTx(t);
   const row = getTx(id);
   checkBudgetAlert(row);

@@ -3,8 +3,12 @@
 // by `npm run os:voice-test` (needs the downloaded models).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { encodePhrase } from '../os/voice/keywords.js';
-import { SentenceSplitter, speakable, parseConfirmation, isSubstantiveReply, shouldRelisten, isConversationEnd, audioRoute, sanitizeTranscript, isLikelyHallucination } from '../os/voice/sentences.js';
+import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { encodePhrase, writeKeywordsFile } from '../os/voice/keywords.js';
+import { SentenceSplitter, speakable, parseConfirmation, isSubstantiveReply, shouldRelisten, endsWithQuestion, isConversationEnd, audioRoute, sanitizeTranscript, isLikelyHallucination, matchesWakeWord, matchWakePrefix, containsWakePhrase, stripWakeWord, splitLongFirstSentence } from '../os/voice/sentences.js';
+import { matchProtocolCommand } from '../os/protocols.js';
 import { pcmToWav, synthesize } from '../os/voice/index.js';
 
 const W = '▁'; // ▁ word-start marker
@@ -79,6 +83,22 @@ test('shouldRelisten: a live conversation or All Ears keeps the mic open; plain 
   // All Ears is an explicit user-armed mode — it alone keeps the mic open.
   assert.equal(shouldRelisten({ allEars: true, conversationMode: false }), true);
   assert.equal(shouldRelisten({ allEars: true }), true);
+});
+
+// In plain mode the mic closes when a turn ends, so a reply that ENDS on a
+// question would be asked to a shut microphone. endsWithQuestion is the gate
+// that earns those replies one bounded follow-up window (voice/index.js).
+test('endsWithQuestion: only a CLOSING question reopens the mic', () => {
+  assert.equal(endsWithQuestion('Want me to go deeper on any of those?'), true);
+  assert.equal(endsWithQuestion('Quake in Colombia. Vaccine order signed. Go deeper on either? '), true);
+  assert.equal(endsWithQuestion('She asked "want more?"'), true); // trailing quotes don't hide it
+  // A question mid-reply is rhetorical or quoted — the reply still ended on a
+  // statement, so she is not waiting for anything.
+  assert.equal(endsWithQuestion('You asked what is next? Nothing until Tuesday.'), false);
+  assert.equal(endsWithQuestion('Task created, sir.'), false);
+  assert.equal(endsWithQuestion(''), false);
+  assert.equal(endsWithQuestion(null), false);
+  assert.equal(endsWithQuestion(undefined), false);
 });
 
 test('isConversationEnd: a terminal closing phrase stands down, mid-sentence thanks does not', () => {
@@ -192,4 +212,186 @@ test('isLikelyHallucination flags silence artifacts, not real speech', () => {
   assert.equal(isLikelyHallucination('Thank you for the update, now schedule it', 2.8), false);
   assert.equal(isLikelyHallucination('Thank you.', 3.5), false);
   assert.equal(isLikelyHallucination('confirm', 0.6), false);
+});
+
+// ---- v0.99.0 listening overhaul ---------------------------------------------
+
+test('audioRoute: the wake word wins in EVERY state, including listening', () => {
+  // Saying his name mid-window restarts the capture instead of the name being
+  // transcribed into the command (one rule everywhere: the name opens a fresh mic).
+  assert.equal(audioRoute('listening', { wakeDetected: true }), 'wake');
+  assert.equal(audioRoute('speaking', { wakeDetected: true, vadBargeIn: true }), 'wake');
+});
+
+test('matchesWakeWord accepts the logged STT mishearings and 1-edit slips', () => {
+  for (const w of ['Spidey', 'spidey', 'SPIDEY', "Spidey's", 'Spready', 'Speedy', 'Spider', 'Spidy', 'Spidee']) {
+    assert.equal(matchesWakeWord(w, 'spidey'), true, w);
+  }
+  for (const w of ['spending', 'spy', 'friday', 'speaker', '', 'the']) {
+    assert.equal(matchesWakeWord(w, 'spidey'), false, w);
+  }
+});
+
+test('matchWakePrefix: leading name (with lead-ins) matches; mid-sentence never does', () => {
+  assert.deepEqual(matchWakePrefix('Spidey, enter into content mode protocol.', 'spidey'),
+    { matched: true, rest: 'enter into content mode protocol.' });
+  assert.deepEqual(matchWakePrefix('Hey Spidey what time is it', 'spidey'),
+    { matched: true, rest: 'what time is it' });
+  assert.deepEqual(matchWakePrefix('Spready. Tell me about the day.', 'spidey'),
+    { matched: true, rest: 'Tell me about the day.' });
+  assert.equal(matchWakePrefix('Spidey', 'spidey').matched, true);
+  assert.equal(matchWakePrefix('Spidey', 'spidey').rest, '');
+  // the name mid-sentence is a command about him, not a wake
+  assert.equal(matchWakePrefix('add spidey to my notes', 'spidey').matched, false);
+  assert.equal(matchWakePrefix('what do you think', 'spidey').matched, false);
+  // a lead-in alone (no name after) is not consumed
+  assert.equal(matchWakePrefix('hey there buddy', 'spidey').matched, false);
+});
+
+test('stripWakeWord cleans commands so the protocol matcher sees the verb first', () => {
+  assert.equal(stripWakeWord('Spidey, enter into content mode protocol.', 'spidey'),
+    'enter into content mode protocol.');
+  assert.equal(stripWakeWord('Spidey. Spidey, activate study protocol', 'spidey'),
+    'activate study protocol');
+  assert.equal(stripWakeWord('schedule a meeting for spidey', 'spidey'),
+    'schedule a meeting for spidey'); // untouched — name not leading
+  // end-to-end with the protocol matcher: this exact utterance went to the LLM
+  // (10.5s, killed) because the leading name broke the verb-first anchor
+  const cmd = matchProtocolCommand(stripWakeWord('Spidey, enter into content mode protocol.', 'spidey'));
+  assert.deepEqual(cmd, { action: 'activate', protocol: 'content' });
+});
+
+test('splitLongFirstSentence: overlong openers split at a clause boundary', () => {
+  // short sentences pass through whole
+  assert.deepEqual(splitLongFirstSentence('Very good, sir.'), ['Very good, sir.']);
+  // a long opener splits at the last clause boundary inside the window
+  const long = 'Good afternoon sir, the weather in the city is twenty degrees and sunny, with a light breeze from the west.';
+  const chunks = splitLongFirstSentence(long);
+  assert.equal(chunks.length, 2);
+  assert.ok(chunks[0].length <= 80, chunks[0]);
+  assert.equal(chunks.join(' ').replace(/\s+/g, ' '), long);
+  // no punctuation: falls back to a word boundary, never mid-word
+  const plain = 'this opener is deliberately written without any punctuation at all so the splitter must use a word boundary';
+  const p = splitLongFirstSentence(plain);
+  assert.equal(p.length, 2);
+  assert.ok(plain.startsWith(p[0] + ' '));
+});
+
+test('writeKeywordsFile writes the phrase plus acoustic variants, one display', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'hq-kws-'));
+  const tokens = path.join(dir, 'tokens.txt');
+  // minimal vocab able to encode spidey/spider/speedy/hey
+  const pieces = ['▁SP', 'ID', 'E', 'Y', 'ER', '▁HE', '▁S', 'P', 'D', '▁SPEE', 'DY', '▁HEY'];
+  writeFileSync(tokens, pieces.map((p, i) => `${p} ${i}`).join('\n'));
+  const out = path.join(dir, 'keywords.txt');
+  const res = writeKeywordsFile({ phrase: 'spidey', tokensPath: tokens, outPath: out, threshold: 0.15 });
+  const lines = readFileSync(out, 'utf8').trim().split('\n');
+  assert.ok(lines.length >= 3, `expected variant lines, got:\n${lines.join('\n')}`);
+  for (const line of lines) assert.ok(line.endsWith('@SPIDEY'), line);
+  assert.equal(res.lines.length, lines.length);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('wake word "ice": strict tier is exact + icy only — never eyes/ace/nice', () => {
+  for (const w of ['Ice', 'ice', 'ICE', 'icy']) {
+    assert.equal(matchesWakeWord(w, 'ice'), true, w);
+  }
+  // Ordinary English words must NEVER wake her on transcript evidence alone —
+  // "eyes"/"ace"/"iced" open real sentences (the 2026-08-08 ambient-media
+  // incident), and a 3-letter name disables the 1-edit fuzzy path.
+  for (const w of ['Ace', 'eyes', 'iced', 'nice', 'rice', 'price', 'twice', 'dice', 'i', 'is', 'in', 'it']) {
+    assert.equal(matchesWakeWord(w, 'ice'), false, w);
+  }
+  // The LOOSE tier accepts those mishearings — but only as CONFIRMATION of an
+  // acoustic KWS hit (worker.js verifiedKwsWake / stripWakeWord), never as a
+  // text-only wake. "i"/"is" stay out even here: they open half of speech.
+  for (const w of ['Ace', 'eyes', 'iced', 'icy', 'ice']) {
+    assert.equal(matchesWakeWord(w, 'ice', { loose: true }), true, w);
+  }
+  for (const w of ['i', 'is', 'nice', 'price']) {
+    assert.equal(matchesWakeWord(w, 'ice', { loose: true }), false, w);
+  }
+});
+
+test('the live wake phrase is "hey ice": both words required, ordinary speech never wakes', () => {
+  // The 2026-08-08 measurement that drove the switch (see wake-gauntlet.mjs):
+  // bare "ice" was BOTH less safe (Parakeet renders "Ace"/"Eyes" as "Ice") and
+  // less reliable (spotter hit rate 57% vs 85%). These pin the safety half.
+  const W = 'hey ice';
+  assert.equal(matchWakePrefix('Hey Ice, what is on my calendar?', W).matched, true);
+  assert.equal(stripWakeWord('Hey Ice, activate study protocol', W), 'activate study protocol');
+  for (const s of [
+    'Ace was on TV last night.',        // woke her before the switch
+    'Eyes on the road, buddy.',         // woke her before the switch
+    'Ice, what time is it?',            // the bare name is no longer a wake
+    'That is a really nice price.',
+    'Hey, did you see the game?',
+    'I see what you mean.',
+  ]) {
+    assert.equal(matchWakePrefix(s, W).matched, false, s);
+  }
+});
+
+test('containsWakePhrase: position-free, but still needs the words ADJACENT', () => {
+  // Confirming a wake the SPOTTER already heard: the pre-roll window often
+  // opens mid-noise, so leading junk must not disqualify a real wake (live
+  // rejections 2026-08-09). Ambient speech still cannot pass.
+  const W = 'hey ice';
+  for (const s of [
+    'hey ice',
+    'uh hey ice what time is it',
+    'the door slammed hey ice',      // pre-roll opened on prior room noise
+    'mumble mumble Hey Ice,',
+  ]) {
+    assert.equal(containsWakePhrase(s, W, { loose: true }), true, s);
+  }
+  for (const s of [
+    'Ace was on TV last night',
+    'Eyes on the road buddy',
+    'hey did you see the game',      // lead-in without the name
+    'the ice cream is melting',      // name without the lead-in
+    'hey, I see what you did there',
+    'hey there, that is a nice price',
+  ]) {
+    assert.equal(containsWakePhrase(s, W, { loose: true }), false, s);
+  }
+  // The idle wake-net keeps PREFIX semantics — mid-sentence never wakes cold.
+  assert.equal(matchWakePrefix('the door slammed hey ice', W).matched, false);
+});
+
+test('lead-ins may stack before the name, but only when the name actually follows', () => {
+  assert.equal(matchWakePrefix('okay so hey ice, what time is it', 'hey ice').matched, true);
+  assert.equal(matchWakePrefix('um, hey ice', 'hey ice').matched, true);
+  // A run of lead-ins with no name behind it consumes nothing.
+  assert.equal(matchWakePrefix('okay so well then, call my mother', 'hey ice').matched, false);
+  assert.equal(matchWakePrefix('oh um ah so yeah whatever', 'hey ice').matched, false);
+});
+
+test('multi-word wake phrase requires EVERY word — "hey ice" never fires on bare "hey"', () => {
+  assert.deepEqual(matchWakePrefix('Hey Ice, what time is it', 'hey ice'),
+    { matched: true, rest: 'what time is it' });
+  // The first word alone must not wake: before the fix, "hey" matching
+  // wakeWords[0] set matched=true and ANY "hey ..." sentence woke her.
+  assert.equal(matchWakePrefix('Hey there buddy', 'hey ice').matched, false);
+  assert.equal(matchWakePrefix('Hey, can you grab that', 'hey ice').matched, false);
+  assert.equal(matchWakePrefix('hey', 'hey ice').matched, false);
+});
+
+test('matchWakePrefix with "ice": leading name wakes, embedded/nice never does', () => {
+  assert.deepEqual(matchWakePrefix('Ice, what is on my calendar?', 'ice'),
+    { matched: true, rest: 'what is on my calendar?' });
+  assert.deepEqual(matchWakePrefix('Hey Ice what time is it', 'ice'),
+    { matched: true, rest: 'what time is it' });
+  assert.equal(matchWakePrefix('Ice', 'ice').matched, true);
+  assert.equal(matchWakePrefix('Nice, thanks a lot', 'ice').matched, false);
+  assert.equal(matchWakePrefix('The price of eggs went up', 'ice').matched, false);
+  assert.equal(matchWakePrefix('add ice to the shopping list', 'ice').matched, false);
+  assert.equal(stripWakeWord('Ice, activate study protocol', 'ice'), 'activate study protocol');
+  const cmd = matchProtocolCommand(stripWakeWord('Ice, activate study protocol', 'ice'));
+  assert.deepEqual(cmd, { action: 'activate', protocol: 'study' });
+});
+
+test('isConversationEnd tolerates the new name ("thanks Ice")', () => {
+  assert.equal(isConversationEnd('Thanks, Ice.'), true);
+  assert.equal(isConversationEnd('Okay thank you Ice'), true);
 });

@@ -218,7 +218,7 @@ export function useJarvisVoice() {
       rig.current = r;
 
       node.port.onmessage = (e) => { if (ws.readyState === 1) ws.send(e.data); };
-      ws.onopen = () => { r.opened = true; setArmed(true); setStateBoth('idle'); setCaption('Listening — say “Jarvis”…'); };
+      ws.onopen = () => { r.opened = true; setArmed(true); setStateBoth('idle'); setCaption('Listening — say “Spidey”…'); };
       ws.onclose = () => {
         if (rig.current === r) {
           if (!r.opened) setCaption('Couldn’t reach the voice server — is voice enabled in config/os.toml?');

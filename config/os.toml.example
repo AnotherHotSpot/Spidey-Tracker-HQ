@@ -2,33 +2,55 @@
 # config/os.toml is gitignored (per-machine); this example is the reference.
 # No secrets in here, ever.
 
+# ─────────────────────────────────────────────────────────────────────────────
+# WHICH BRAIN RUNS THE AGENT
+#
+# HQ ships pointed at a FREE, FULLY LOCAL model via Ollama (see [llm.fallback]
+# below) — no account, no API key, nothing leaves your machine. Install Ollama
+# and pull the model (the installer / `npm run os:model` does this for you) and
+# the agent, voice, and OSIRIS analyst all just work.
+#
+# Want a different / more capable brain? Two alternate paths, both optional:
+#   • Claude (Anthropic) — the [llm] block right below. If you have a Claude
+#     Code login it is used automatically and takes priority over Ollama; no
+#     config change needed. Or pay-as-you-go with an API key (prefer = "api").
+#   • OpenAI / Gemini / any OpenAI-compatible endpoint — the [llm.fallback]
+#     block: change `provider` and drop the key in .env. Set mode = "force" to
+#     pin HQ to that provider even when a Claude login exists.
+# ─────────────────────────────────────────────────────────────────────────────
+
 [llm]
-# subscription (default): agent runs on your Claude Code (Max plan) login —
-#   run `claude` once and log in; no API key, no extra billing. Any
-#   ANTHROPIC_API_KEY is scrubbed from the agent so nothing bills by accident.
-# api: pay-as-you-go with ANTHROPIC_API_KEY from .env (real dollars,
-#   full cost ledger semantics).
+# The Claude lane. Only consulted if you actually have Claude set up — with no
+# Claude login and no key, HQ falls straight through to [llm.fallback] (Ollama).
+# subscription: agent runs on your Claude Code (Max plan) login — run `claude`
+#   once and log in; no API key, no extra billing. Any ANTHROPIC_API_KEY is
+#   scrubbed from the agent so nothing bills by accident.
+# api: pay-as-you-go with ANTHROPIC_API_KEY from .env (real dollars, full cost
+#   ledger). To use it: put the key in .env and set prefer = "api".
 prefer = "subscription"
 
 [llm.fallback]
-# Second lane to a NON-Claude model — any OpenAI-compatible endpoint.
-# Presets: ollama (local, keyless, http://127.0.0.1:11434/v1, default model
-# "granite4.1:8b"), openai (OPENAI_API_KEY in .env, "gpt-4o-mini"), gemini
-# (GEMINI_API_KEY in .env, "gemini-2.5-flash"), or custom (set base_url +
-# model yourself — LM Studio, llama.cpp, vLLM all speak this protocol).
-# mode = "auto"  -> used ONLY when Claude is unavailable (no login / network down)
-# mode = "force" -> EVERY turn runs on the fallback provider instead
-# Tools/confirmation gates/ledger all still apply; the Scout and the Forge
-# stay Claude-only. Uncomment model/base_url/api_key_env to override presets.
-#
-# ENABLED by default in this distribution: no Claude subscription? Install
-# Ollama (https://ollama.com), run `ollama pull granite4.1:8b`, and Jarvis
-# runs fully local — no cloud, no account, no key. With a Claude login this
-# lane never fires (mode = "auto").
+# THE DEFAULT BRAIN. An OpenAI-compatible lane — ships ENABLED pointed at a
+# local Ollama so HQ has a working agent out of the box with no account.
+# Presets: ollama (local, keyless, http://127.0.0.1:11434/v1), openai
+# (OPENAI_API_KEY in .env, "gpt-4o-mini"), gemini (GEMINI_API_KEY in .env,
+# "gemini-2.5-flash"), or custom (set base_url + model yourself — LM Studio,
+# llama.cpp, vLLM all speak this protocol).
+#   mode = "auto"  -> this lane runs whenever Claude is unavailable. With no
+#                     Claude login that means EVERY turn (the normal case).
+#                     Add a Claude login later and it silently takes over.
+#   mode = "force" -> EVERY turn runs on this provider, even if Claude is set up.
+# Tools / confirmation gates / the usage ledger all still apply; only the Scout
+# (web) and the Forge (self-update) stay Claude-only and error cleanly without it.
 enabled = true
 mode = "auto"
 provider = "ollama"
-# model = "granite4.1:8b"
+# The pulled Ollama model. granite4.1:8b won HQ's tool-calling bake-off and is
+# the installer's default on machines with >=12 GB RAM; llama3.2:3b is the
+# smaller fallback the installer picks under that. To switch providers, change
+# `provider` above and set model + api_key_env to match (e.g. openai /
+# gpt-4o-mini / OPENAI_API_KEY, or gemini / gemini-2.5-flash / GEMINI_API_KEY).
+model = "granite4.1:8b"
 # For reasoning models (e.g. qwen3.5): "none" disables thinking — REQUIRED
 # for responsive replies on Ollama; empty = field not sent. Non-thinking
 # tool-callers (granite4.1) don't need it.
@@ -54,6 +76,20 @@ max_tool_turns = 8
 max_tokens = 16000
 # Thinking/effort depth: low | medium | high | xhigh | max
 effort = "high"
+# Reasoning effort for VOICE turns only: low | medium | high | off ("off" = no
+# override). Spoken replies are short; low effort trims seconds of pre-speech
+# thinking. Build Mode ignores this and runs at full power.
+voice_effort = "low"
+# Warm session: keep ONE Agent SDK child alive per HQ session and feed it
+# successive turns, instead of spawning a fresh child every turn. Measured on
+# this machine: warm follow-ups reach first token in ~0.7s vs ~2.3s cold (and a
+# dedicated `claude -p` per turn was ~2x SLOWER than the SDK). The first turn of
+# a session still pays the cold boot; a barge-in reboots the child (one cold
+# boot on the next turn). The cold one-shot path stays the automatic fallback.
+warm_session = true
+# Close an idle warm child after this many ms with no turn (a browser that
+# vanished without a clean disconnect); the next turn reboots it. 0 disables.
+warm_idle_ms = 900000
 # Persona dials (0-100), also draggable live in the Jarvis Settings tab. wit =
 # how much dry humor/personality shows; depth = how thorough answers are (spoken
 # replies stay brief regardless). Fed into the system prompt.
@@ -114,11 +150,13 @@ root_dirs = []
 # ~300MB), set enabled = true, restart HQ, click the orb (bottom-right).
 enabled = false
 # The wake phrase (any English words — encoded against the KWS model).
-wake_word = "jarvis"
-# Spoken-reply style: "jarvis" (composed British-butler AI, addresses you as
-# sir) or "none" (plain). The voice itself is Kokoro bm_george (British English
-# male) — see tts_engine below.
-persona = "jarvis"
+# Measure any change with `node backend/os/voice/wake-gauntlet.mjs` — a short or
+# common-sounding name false-wakes on ordinary speech and ambient media.
+wake_word = "hey spidey"
+# Spoken-reply style: "spidey" (composed AI with a dry wit, addresses you as
+# sir; "ice"/"jarvis" still accepted as aliases) or "none" (plain). The voice
+# itself is Kokoro bm_george (British English male) — see tts_engine below.
+persona = "spidey"
 # How long to wait for speech after the wake word / after a confirm readback.
 listen_window_ms = 8000
 confirm_window_ms = 12000
@@ -128,14 +166,31 @@ confirm_window_ms = 12000
 # in the Jarvis Settings tab.
 conversation_mode = false
 conversation_window_ms = 11000
+# Cascade breaker: max consecutive conversation-mode turns per wake. Stops one
+# false wake near a playing video from snowballing into endless answered
+# ambient speech — saying the name refills the budget; All Ears is exempt.
+conversation_max_turns = 6
 # Wake-word sensitivity: lower = more sensitive (more false positives).
 # The bare name "jarvis" is short, so this is 0.15 (vs 0.2 for two words).
 # Too deaf? toward 0.1. Too eager? toward 0.25.
 kws_threshold = 0.2
+# Audio (ms) replayed into the capture when the wake word fires, so words said
+# in one breath with the name aren't clipped while the spotter decides. 0 = off.
+wake_preroll_ms = 350
+# Idle wake-net: while idle/thinking, speech is transcribed IN MEMORY and HQ
+# wakes on a leading wake word the keyword spotter missed. Unmatched
+# transcripts are discarded on the spot — never posted, logged, or answered.
+wake_stt_verify = true
+# Two-stage wake: a keyword-spotter hit alone does not open the mic — the last
+# ~1.2s of audio is transcribed IN MEMORY and must START with the wake word
+# (lead-ins like "hey" allowed). The spotter is acoustic-only; requiring the
+# STT to agree stops ambient media/speech that merely contains the wake sound
+# from activating HQ. ~100-200ms per hit; rejections log count-only.
+wake_verify = true
 # Barge-in on ANY speech while HQ talks (wake-word barge-in is always on).
 # Needs good echo cancellation or HQ hears itself.
 vad_barge_in = false
-# CPU threads for whisper transcription.
+# CPU threads for STT transcription (NeMo Parakeet Unified EN 0.6B, int8).
 stt_threads = 2
 # TTS engine: "kokoro" (Kokoro-82M via kokoro-js — higher quality, the default)
 # or "piper" (sherpa-onnx, lighter/faster). After changing: `npm run os:models`
@@ -178,15 +233,30 @@ nightly = "23 3 * * *"        # cron for the nightly distillation
 # plain activity (calls, tokens, cache efficiency, latency) — no money.
 
 [face]
-# The holographic Jarvis face. Drop the Alfred OBJ at
-# frontend/public/models/alfred.obj — until then a stand-in head renders.
-theme = "holo"                    # holo (cyan/teal) | ember | chrome
-model_path = "/models/alfred.obj"
-# CC-BY: the Alfred sculpt requires crediting its author. Shown in the UI.
-attribution = "Alfred Head Stylized — Robert Marzullo (CC-BY)"
+# The /jarvis stage. Drop a comic Spider-Man model at
+# frontend/public/models/spidey.glb — until then the empty comic panel renders.
+# NOTE: theme and model_path are VESTIGIAL — nothing reads them since the
+# v1.1.0 rewrite; holoRenderer.js hardcodes CHAR.url. Kept so old configs parse.
+theme = "spidey"                  # the one look (comic-panel red/navy)
+model_path = "/models/spidey.glb"
+# On-screen credit for the face model. Shown in the UI.
+attribution = "Spider-Man: Brand New Day suit - fan model via Sketchfab"
 
 # Voice-activated protocols: say "Activate <name> Protocol". Content, All Ears,
 # and Study are harmless toggles (also flippable in the Jarvis Settings tab).
+[trace]
+# Latency tracing (backend/os/trace.js). Records every voice/chat turn as a
+# millisecond timeline — capture, STT, context build, Agent-SDK startup, each
+# model round trip, thinking, every tool, synthesis, playback — and writes it
+# LIVE to data/trace/voice-latency.json (plus voice-latency.jsonl per finished
+# turn). Read it over HTTP at GET /api/os/trace. On by default; the cost is a
+# few objects per turn and one debounced file write.
+enabled = true
+keep_turns = 40      # turns kept in the JSON ring buffer (the jsonl keeps all)
+jsonl = true         # also append each finished turn to voice-latency.jsonl
+flush_ms = 120       # debounce between file writes while a turn is in flight
+max_turn_ms = 180000 # a turn still open after this is closed as status "timeout"
+
 [protocols.study]
 # Study Mode runs a Pomodoro cycle by default: focus_minutes of studying,
 # break_minutes off between rounds, and after `cycles` rounds a

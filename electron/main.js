@@ -4,6 +4,7 @@
 import { app, BrowserWindow, shell, dialog, Menu, session, ipcMain } from 'electron';
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -61,8 +62,8 @@ function startBackend() {
   });
   backend.on('error', (err) => {
     dialog.showErrorBox(
-      'HQ — could not start',
-      `Failed to launch the HQ server with Node.\n\n${err.message}\n\n` +
+      'HQ V1 — could not start',
+      `Failed to launch the HQ V1 server with Node.\n\n${err.message}\n\n` +
         'Make sure Node.js is installed and on your PATH.'
     );
   });
@@ -94,8 +95,8 @@ async function createWindow() {
     height: 860,
     minWidth: 720,
     minHeight: 600,
-    backgroundColor: '#140806',
-    title: 'HQ',
+    backgroundColor: '#080a16',
+    title: 'HQ V1',
     icon: path.join(__dirname, 'icon.png'),
     autoHideMenuBar: true,
     show: false,
@@ -136,6 +137,40 @@ ipcMain.handle('toggle-fullscreen', () => {
 });
 ipcMain.handle('is-fullscreen', () => (win ? win.isFullScreen() : false));
 
+// Save the current page as a PDF.
+//
+// Built for the résumé sheet, which is laid out in real millimetres with
+// `@page { size: … ; margin: 0 }` and one `[data-page]` element per sheet.
+// `preferCSSPageSize` is what makes Chromium honour that instead of imposing
+// its own paper size, and marginType 'none' keeps our page margins from being
+// added to the printer's. Omitting headerFooter means no URL/date band — the
+// one thing window.print() cannot be talked out of.
+ipcMain.handle('save-pdf', async (_e, opts = {}) => {
+  if (!win) return { error: 'no window' };
+  try {
+    const { canceled, filePath } = await dialog.showSaveDialog(win, {
+      title: 'Save as PDF',
+      defaultPath: opts.name || 'resume.pdf',
+      filters: [{ name: 'PDF', extensions: ['pdf'] }],
+    });
+    if (canceled || !filePath) return { canceled: true };
+
+    const data = await win.webContents.printToPDF({
+      preferCSSPageSize: true,
+      printBackground: true,
+      margins: { marginType: 'none' },
+      pageSize: opts.format === 'letter' ? 'Letter' : 'A4',
+    });
+    await writeFile(filePath, data);
+    // Reveal rather than open: opening hands a file we just wrote to whatever
+    // the OS has registered for PDFs, which is a bigger action than was asked.
+    shell.showItemInFolder(filePath);
+    return { ok: true, path: filePath };
+  } catch (err) {
+    return { error: err.message };
+  }
+});
+
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
@@ -156,8 +191,8 @@ if (!app.requestSingleInstanceLock()) {
     const ok = await ensureBackend();
     if (!ok) {
       dialog.showErrorBox(
-        'HQ',
-        `Couldn't reach the HQ server on port ${PORT}. Is the port free? Is Node.js installed?`
+        'HQ V1',
+        `Couldn't reach the HQ V1 server on port ${PORT}. Is the port free? Is Node.js installed?`
       );
       app.quit();
       return;

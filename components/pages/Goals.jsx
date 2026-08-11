@@ -1,11 +1,21 @@
 'use client';
 
-// The Goals page — goals' own home, split out of Insights. Create with a
-// description + life-area category, log progress by amount (not just the daily
-// ✓) or by voice to Jarvis, and open any goal for its history: milestone marks,
-// the manual timeline (each point undoable), and — for recurring goals — the
-// per-period streak drawn from the goal_periods ledger.
-import { useEffect, useMemo, useState } from 'react';
+// PROGRESS — one page for the rhythm and the destination.
+//
+// This was two pages until v0.127.0: /habits (daily ✓ + streak) and /goals
+// (a target with a deadline). They died together, and the reason was visible in
+// the data — the sole habit was "study for pentest plus" and the sole active
+// goal was "Complete 20 PenTest+ study sessions". One intention, entered into
+// two systems that could not see each other, so neither ever felt worth
+// opening.
+//
+// The split that DOES mean something is kept: a habit is a rhythm with no
+// finish line (the streak is the point), a goal is a destination (a number and
+// a deadline). What is new is the wire between them — a goal can name a habit,
+// and checking that habit fills the goal's bar. Daily sits above Targets
+// because that is the order you use them in.
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Check, X } from 'lucide-react';
 import { Bar } from '@/components/ui/bar';
 import { Card, CardTitleEmber } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -15,6 +25,8 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import Modal from '@/components/Modal';
 import { api } from '@/lib/api';
+import { WEEK, parseYmd, addDays, today } from '@/lib/format';
+import { bestStreak } from '@/lib/streak';
 
 // Each preset fixes what counts (source_filter) and how it's measured (metric).
 // The two "manual" presets count only what you log here — the home for percent
@@ -22,15 +34,19 @@ import { api } from '@/lib/api';
 // form default: auto-tracked presets silently tick up as unrelated activity
 // happens (a completed task, a class), which reads as the goal "adding one by
 // itself" — that behavior is now strictly opt-in.
+// `habit` is the one preset whose filter is not fixed here: the server derives
+// it from the chosen habit_id (backend/lib/goals.js goalBody), because a filter
+// and a habit_id that disagree would be unfixable from this form.
 const PRESETS = {
   manual:    { label: 'Manual count — you log it', filter: { sources: ['manual'] }, metric: 'count' },
+  habit:     { label: 'A daily habit — checking it fills this', filter: null, metric: 'count' },
   percent:   { label: 'Percent complete — you set it', filter: { sources: ['manual'] }, metric: 'percent' },
   any:       { label: 'Any activity', filter: {}, metric: 'count' },
   tasks:     { label: 'Tasks completed', filter: { event_types: ['task.completed'] }, metric: 'count' },
   classes:   { label: 'Classes attended', filter: { event_types: ['class.attended'] }, metric: 'count' },
   class_min: { label: 'Minutes in class', filter: { event_types: ['class.attended'] }, metric: 'minutes' },
   shipped:   { label: 'Projects shipped', filter: { event_types: ['project.shipped'] }, metric: 'count' },
-  habits:    { label: 'Habit check-ins', filter: { event_types: ['habit.checked'] }, metric: 'count' },
+  habits:    { label: 'Any habit check-in', filter: { event_types: ['habit.checked'] }, metric: 'count' },
   medical:   { label: 'Medical appts', filter: { event_types: ['medical.appointment_attended'] }, metric: 'count' },
 };
 const CATEGORIES = ['Health', 'Fitness', 'Career', 'Learning', 'Finance', 'Personal', 'Relationships'];
@@ -105,8 +121,184 @@ function ProgressControls({ goal, onAdd, onSet }) {
   );
 }
 
+// ---- Daily: habits -------------------------------------------------------
+// GitHub-style year grid: one column per week, Sunday on top. Moved here from
+// the retired Habits page; it is the best thing that page had and the reason
+// habits survived the merge at all.
+function Heatmap({ dates, onToggle }) {
+  const wrapRef = useRef(null);
+  const done = new Set(dates);
+  const t = today();
+
+  // Start on the Sunday on/before (today - 364) so columns are whole weeks.
+  const yearAgo = addDays(t, -364);
+  const start = addDays(yearAgo, -parseYmd(yearAgo).getDay());
+  const cells = [];
+  for (let d = start; ; d = addDays(d, 1)) {
+    cells.push(d);
+    if (d >= t && parseYmd(d).getDay() === 6) break; // pad out the last column
+  }
+
+  useEffect(() => {
+    // Most recent weeks are the interesting part — start scrolled to the end.
+    const el = wrapRef.current;
+    if (el) el.scrollLeft = el.scrollWidth;
+  }, []);
+
+  return (
+    <div className="heatmap-wrap" ref={wrapRef}>
+      <div className="heatmap">
+        {cells.map((d) =>
+          d > t ? (
+            <span key={d} className="hm-cell future" />
+          ) : (
+            <button
+              key={d}
+              className={'hm-cell' + (done.has(d) ? ' on' : '')}
+              title={d + (done.has(d) ? ' · done' : '')}
+              onClick={() => onToggle(d)}
+            />
+          )
+        )}
+      </div>
+    </div>
+  );
+}
+
+// One compact row per habit. The year heatmap is behind a click rather than
+// always-on: three expanded habit cards used to push the goals — the things the
+// habits are supposed to be feeding — entirely below the fold.
+function DailyRow({ habit, dates, feeds, busy, onToggle, onRename, onDelete }) {
+  const [open, setOpen] = useState(false);
+  const [renaming, setRenaming] = useState(null);
+
+  return (
+    <div className="daily">
+      <div className="daily-head">
+        <Button
+          variant={habit.doneToday ? 'secondary' : 'default'}
+          size="sm"
+          className="daily-tick"
+          aria-pressed={habit.doneToday}
+          title={habit.doneToday ? 'Done today — click to undo' : 'Mark done today'}
+          disabled={busy}
+          onClick={() => onToggle()}
+        >
+          {habit.doneToday ? <Check className="size-4" /> : ''}
+        </Button>
+
+        <div className="daily-id">
+          {renaming !== null ? (
+            <Input
+              autoFocus
+              value={renaming}
+              onChange={(e) => setRenaming(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') { onRename(renaming); setRenaming(null); }
+                if (e.key === 'Escape') setRenaming(null);
+              }}
+              onBlur={() => { onRename(renaming); setRenaming(null); }}
+              aria-label={`Rename ${habit.name}`}
+            />
+          ) : (
+            <button className="daily-name" title="Click to rename" onClick={() => setRenaming(habit.name)}>
+              {habit.name}
+            </button>
+          )}
+          {/* The wire made visible: without this the habit and the target it
+              feeds look like two unrelated things again. */}
+          {feeds.length > 0 && (
+            <span className="daily-feeds" title="Checking this fills these targets">
+              → {feeds.map((g) => g.title).join(' · ')}
+            </span>
+          )}
+        </div>
+
+        <span className="week-dots">
+          {habit.week.map((d) => (
+            <button
+              key={d.date}
+              className={'wd' + (d.done ? ' on' : '')}
+              title={`${WEEK[parseYmd(d.date).getDay()]} ${d.date}${d.done ? ' · done' : ''}`}
+              aria-label={`${WEEK[parseYmd(d.date).getDay()]} ${d.date}${d.done ? ', done' : ', not done'}`}
+              aria-pressed={d.done}
+              disabled={busy}
+              onClick={() => onToggle(d.date)}
+            >
+              {WEEK[parseYmd(d.date).getDay()].slice(0, 2)}
+            </button>
+          ))}
+        </span>
+
+        <span className="streak" title="Current streak">🔥 {habit.streak}</span>
+        <button className="daily-more" onClick={() => setOpen((o) => !o)} aria-expanded={open} title="Year history">
+          {open ? '▾' : '▸'}
+        </button>
+        <Button variant="ghost" size="sm" aria-label={`Delete ${habit.name}`} title={`Delete ${habit.name}`} onClick={onDelete}>
+          <X className="size-3" />
+        </Button>
+      </div>
+
+      {open && (
+        <div className="daily-year">
+          <Heatmap dates={dates} onToggle={onToggle} />
+          <div className="hm-meta">
+            {dates.length} day{dates.length === 1 ? '' : 's'} in the last year
+            {dates.length > 0 && <> · best streak {bestStreak(dates)}</>}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function DailySection({ habits, history, goals, busy, onToggle, onAdd, onRename, onDelete }) {
+  const [name, setName] = useState('');
+  const feedsFor = (habitId) => goals.filter((g) => g.habit_id === habitId && g.status === 'active');
+
+  return (
+    <Card className="mb-4">
+      <CardTitleEmber>
+        Daily
+        {habits.length > 0 && <span className="count count-neutral">{habits.filter((h) => h.doneToday).length}/{habits.length}</span>}
+      </CardTitleEmber>
+      <p className="note" style={{ marginTop: -4 }}>
+        The rhythm — no finish line, the streak is the point. Check one off and any target it feeds moves with it.
+      </p>
+
+      {habits === null ? null : habits.length === 0 ? (
+        <p className="empty">No daily habits yet — add one below.</p>
+      ) : (
+        habits.map((h) => (
+          <DailyRow
+            key={h.id}
+            habit={h}
+            dates={history[h.id] || []}
+            feeds={feedsFor(h.id)}
+            busy={busy}
+            onToggle={(date) => onToggle(h.id, date)}
+            onRename={(next) => onRename(h, next)}
+            onDelete={() => onDelete(h)}
+          />
+        ))
+      )}
+
+      <div className="task-add" style={{ marginTop: 12 }}>
+        <Input
+          className="flex-1 min-w-0"
+          placeholder="New daily habit — e.g. Study 1h"
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          onKeyDown={(e) => { if (e.key === 'Enter' && name.trim()) { onAdd(name.trim()); setName(''); } }}
+        />
+        <Button disabled={busy || !name.trim()} onClick={() => { onAdd(name.trim()); setName(''); }}>Add habit</Button>
+      </div>
+    </Card>
+  );
+}
+
 // ---- an active goal row ---------------------------------------------------
-function GoalCard({ goal, onOpen, onAdd, onSet }) {
+function GoalCard({ goal, habitName, onOpen, onAdd, onSet }) {
   return (
     <div className="goalx">
       <div className="goalx-head">
@@ -122,22 +314,70 @@ function GoalCard({ goal, onOpen, onAdd, onSet }) {
       </div>
       <GoalBar goal={goal} />
       {goal.description ? <p className="goalx-desc">{goal.description}</p> : null}
-      <ProgressControls goal={goal} onAdd={onAdd} onSet={onSet} />
+      {/* A habit-fed goal deliberately has no ±N buttons: its number comes from
+          the check-ins above, and letting you also hand-log here would produce
+          a bar that disagrees with the habit's own streak. */}
+      {goal.habit_id ? (
+        <p className="goalx-fed">Fed by your <b>{habitName || 'daily habit'}</b> check-ins ↑</p>
+      ) : (
+        <ProgressControls goal={goal} onAdd={onAdd} onSet={onSet} />
+      )}
     </div>
   );
 }
 
 export default function Goals() {
   const [goals, setGoals] = useState([]);
+  const [habits, setHabits] = useState([]);
+  const [history, setHistory] = useState({});
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState(null);
   const [showForm, setShowForm] = useState(false);
   const [form, setForm] = useState({
-    title: '', description: '', category: '', preset: 'manual', target_value: 5, cadence: 'weekly', recurring: false,
+    title: '', description: '', category: '', preset: 'manual', target_value: 5, cadence: 'weekly',
+    recurring: false, habit_id: 0,
   });
   const [detail, setDetail] = useState(null); // { ...goalView, periods, timeline }
   const [edit, setEdit] = useState(null);      // editable copy of detail fields
 
   function loadGoals() { api.get('/productivity/goals').then(setGoals).catch(() => {}); }
-  useEffect(loadGoals, []);
+  function loadHabits() {
+    // Both were bare .then()s on the old page: a failed fetch became an
+    // unhandled rejection and left the list null, rendering neither the habits
+    // NOR the empty state — just a bare add box.
+    return Promise.all([
+      api.get('/habits').then(setHabits),
+      api.get('/habits/history').then((h) => setHistory(h.byHabit || {})),
+    ]).then(() => setErr(null)).catch((e) => { setErr(e.message); setHabits((cur) => cur ?? []); });
+  }
+  useEffect(() => { loadGoals(); loadHabits(); }, []);
+
+  // Habit mutations reload the goals too — a check-in moves any goal that habit
+  // feeds, and a bar that only updated on refresh would make the whole point of
+  // the merge invisible.
+  async function runHabit(fn) {
+    if (busy) return;
+    setBusy(true);
+    setErr(null);
+    try { await fn(); await loadHabits(); loadGoals(); await refreshDetail(); }
+    catch (e) { setErr(e.message); }
+    finally { setBusy(false); }
+  }
+  const toggleHabit = (id, date) => runHabit(() => api.post(`/habits/${id}/toggle`, date ? { date } : {}));
+  const addHabit = (name) => runHabit(() => api.post('/habits', { name }));
+  function renameHabit(h, next) {
+    const name = (next || '').trim();
+    if (!name || name === h.name) return;
+    runHabit(() => api.patch(`/habits/${h.id}`, { name }));
+  }
+  function deleteHabit(h) {
+    const fed = goals.filter((g) => g.habit_id === h.id);
+    const warn = fed.length
+      ? `\n\n${fed.length} target${fed.length === 1 ? '' : 's'} (${fed.map((g) => g.title).join(', ')}) will be detached and go back to manual logging.`
+      : '';
+    if (!confirm(`Delete "${h.name}" and its entire check-in history? This cannot be undone.${warn}`)) return;
+    runHabit(() => api.del(`/habits/${h.id}`));
+  }
 
   async function openDetail(id) {
     const d = await api.get(`/productivity/goals/${id}`);
@@ -156,16 +396,23 @@ export default function Goals() {
   async function createGoal() {
     if (!form.title.trim()) return;
     const p = PRESETS[form.preset];
-    await api.post('/productivity/goals', {
-      title: form.title.trim(),
-      description: form.description.trim() || null,
-      category: form.category.trim() || null,
-      cadence: form.cadence,
-      metric_type: p.metric,
-      target_value: Number(form.target_value) || 1,
-      source_filter: p.filter,
-      recurring: form.recurring,
-    });
+    const habitFed = form.preset === 'habit';
+    if (habitFed && !form.habit_id) { setErr('Pick which habit feeds this target.'); return; }
+    setErr(null);
+    try {
+      await api.post('/productivity/goals', {
+        title: form.title.trim(),
+        description: form.description.trim() || null,
+        category: form.category.trim() || null,
+        cadence: form.cadence,
+        metric_type: p.metric,
+        target_value: Number(form.target_value) || 1,
+        // habit_id wins: the server derives source_filter from it, so sending
+        // both risks the two describing different things.
+        ...(habitFed ? { habit_id: form.habit_id } : { source_filter: p.filter }),
+        recurring: form.recurring,
+      });
+    } catch (e) { setErr(e.message); return; }
     setForm({ ...form, title: '', description: '' });
     setShowForm(false);
     loadGoals();
@@ -187,6 +434,10 @@ export default function Goals() {
     after();
   }
   async function setStatus(status) { await api.patch(`/productivity/goals/${detail.id}`, { status }); after(); }
+  // Sending habit_id: null also resets source_filter back to manual server-side
+  // (backend/lib/goals.js), so the goal keeps working instead of filtering on a
+  // habit it no longer names.
+  async function detachHabit() { await api.patch(`/productivity/goals/${detail.id}`, { habit_id: null }); after(); }
   async function deleteGoal() {
     if (!confirm('Delete this goal? Its manual check-ins are removed from your score; auto-logged activity stays.')) return;
     await api.del(`/productivity/goals/${detail.id}`);
@@ -202,20 +453,34 @@ export default function Goals() {
   }, [active]);
 
   const isPercent = PRESETS[form.preset].metric === 'percent';
+  const habitName = (id) => habits.find((h) => h.id === id)?.name;
 
   return (
     <section className="goals-page">
       <div className="goals-top">
         <div>
-          <h1 className="page-title">Goals</h1>
-          <p className="muted">Set a target, then feed it — tap the day, log an amount, or just tell Jarvis.</p>
+          <h1 className="page-title">Progress</h1>
+          <p className="muted">Daily habits are the rhythm; targets are the destination. Wire one to the other and check in once.</p>
         </div>
-        <Button onClick={() => setShowForm((s) => !s)}>{showForm ? 'Close' : '＋ New goal'}</Button>
+        <Button onClick={() => setShowForm((s) => !s)}>{showForm ? 'Close' : '＋ New target'}</Button>
       </div>
+
+      {err && <div className="form-err">{err}</div>}
+
+      <DailySection
+        habits={habits}
+        history={history}
+        goals={goals}
+        busy={busy}
+        onToggle={toggleHabit}
+        onAdd={addHabit}
+        onRename={renameHabit}
+        onDelete={deleteHabit}
+      />
 
       {showForm && (
         <Card className="mb-4">
-          <CardTitleEmber>New goal</CardTitleEmber>
+          <CardTitleEmber>New target</CardTitleEmber>
           <div className="goalx-form">
             <label className="field f-title">
               <span>Goal</span>
@@ -251,10 +516,26 @@ export default function Goals() {
               >
                 <SelectTrigger><SelectValue /></SelectTrigger>
                 <SelectContent>
-                  {Object.entries(PRESETS).map(([k, p]) => <SelectItem key={k} value={k}>{p.label}</SelectItem>)}
+                  {Object.entries(PRESETS)
+                    // Hide the habit preset until there is a habit to attach —
+                    // otherwise picking it strands you on a form you cannot
+                    // submit, with the fix on a section you have scrolled past.
+                    .filter(([k]) => k !== 'habit' || habits.length > 0)
+                    .map(([k, p]) => <SelectItem key={k} value={k}>{p.label}</SelectItem>)}
                 </SelectContent>
               </Select>
             </label>
+            {form.preset === 'habit' && (
+              <label className="field">
+                <span>Which habit</span>
+                <Select value={String(form.habit_id || '')} onValueChange={(v) => setForm({ ...form, habit_id: Number(v) })}>
+                  <SelectTrigger><SelectValue placeholder="Pick a daily habit…" /></SelectTrigger>
+                  <SelectContent>
+                    {habits.map((h) => <SelectItem key={h.id} value={String(h.id)}>{h.name}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+              </label>
+            )}
             <label className="field f-target">
               <span>Target{isPercent ? ' (%)' : ''}</span>
               <Input
@@ -284,7 +565,7 @@ export default function Goals() {
       )}
 
       {active.length === 0 && (
-        <Card><p className="empty">No active goals yet — hit <strong>New goal</strong> to set your first target.</p></Card>
+        <Card><p className="empty">No active targets yet — hit <strong>New target</strong> to set your first.</p></Card>
       )}
 
       {grouped.map(([cat, list]) => (
@@ -293,6 +574,7 @@ export default function Goals() {
           {list.map((g) => (
             <GoalCard
               key={g.id} goal={g}
+              habitName={habitName(g.habit_id)}
               onOpen={() => openDetail(g.id)}
               onAdd={(n) => addProgress(g.id, n)}
               onSet={(n) => setProgress(g.id, n)}
@@ -348,11 +630,19 @@ export default function Goals() {
               ) : null}
             </div>
             <GoalBar goal={detail} />
-            <ProgressControls
-              goal={detail}
-              onAdd={(n) => addProgress(detail.id, n)}
-              onSet={(n) => setProgress(detail.id, n)}
-            />
+            {detail.habit_id ? (
+              <p className="goalx-fed">
+                Fed by <b>{habitName(detail.habit_id) || 'a daily habit'}</b>.
+                {' '}
+                <button className="inline-link" onClick={() => detachHabit()}>Detach and log manually</button>
+              </p>
+            ) : (
+              <ProgressControls
+                goal={detail}
+                onAdd={(n) => addProgress(detail.id, n)}
+                onSet={(n) => setProgress(detail.id, n)}
+              />
+            )}
 
             {/* editable fields */}
             <div className="gd-edit">

@@ -47,5 +47,8 @@ Write-Host '  Installing dependencies (first run takes a few minutes)...'
 npm install --no-audit --no-fund
 if ($LASTEXITCODE -ne 0) { Write-Host '  npm install failed — see output above.' -ForegroundColor Red; exit 1 }
 
-Write-Host '  Building and launching HQ — the setup wizard opens on first run.'
+Write-Host '  Setting up the local AI model (Ollama) — free, fully local...'
+try { node scripts\ollama-setup.mjs } catch { Write-Host '  (Local-model setup skipped; run "npm run os:model" any time.)' }
+
+Write-Host '  Building and launching HQ...'
 npm run app

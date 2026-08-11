@@ -7,10 +7,15 @@ import { useOsAgent } from '@/components/os/useOsAgent';
 import { devTabsOn } from '@/lib/devtabs';
 import '@/components/os/os.css';
 
+// Labels people still type ("habits", "people") stay in the list even though
+// those pages are gone — they resolve to the page that absorbed them, which is
+// the whole reason a palette beats a sidebar.
 const NAV = [
-  ['Today', '/'], ['Calendar', '/calendar'], ['People', '/people'], ['Classes', '/classes'],
-  ['Tasks', '/tasks'], ['Budget', '/budget'], ['Habits', '/habits'], ['Weekly Review', '/review'],
-  ['Jarvis', '/jarvis'],
+  ['Today', '/'], ['Calendar', '/calendar'], ['Classes', '/classes'],
+  ['Tasks', '/tasks'], ['Budget', '/budget'],
+  ['Progress · Goals & Habits', '/goals'], ['Insights · Weekly Review', '/insights'],
+  ['Contacts · Spidey Map', '/osiris'],
+  ['Resume', '/resume'], ['Internships', '/internships'], ['Spidey', '/jarvis'],
   ['Settings', '/settings'],
 ];
 // Developer destinations only surface in the palette when the toggle is on.
@@ -78,13 +83,13 @@ export default function CommandPalette() {
     .map(([label, to]) => ({ type: 'Go', label, run: () => go(to) }));
   const searchItems = [];
   if (results) {
-    results.people?.forEach((p) => searchItems.push({ type: 'People', label: p.name, run: () => go('/people') }));
+    results.people?.forEach((p) => searchItems.push({ type: 'Contacts', label: p.name, run: () => go('/osiris') }));
     results.classes?.forEach((c) => searchItems.push({ type: 'Classes', label: c.name, run: () => go('/classes') }));
     results.events?.forEach((e) => searchItems.push({ type: 'Events', label: e.title, run: () => go('/calendar') }));
     results.tasks?.forEach((t) => searchItems.push({ type: 'Tasks', label: t.title, run: () => go('/tasks') }));
     results.transactions?.forEach((t) => searchItems.push({ type: 'Budget', label: `${t.category} · ${t.note || ''}`, run: () => go('/budget') }));
   }
-  const askItem = q.trim() ? [{ type: 'Ask HQ', label: `Ask HQ: “${q}”`, run: askAgent, ask: true }] : [];
+  const askItem = q.trim() ? [{ type: 'Ask HQ V1', label: `Ask HQ V1: “${q}”`, run: askAgent, ask: true }] : [];
   const addItem = q.trim() ? [{ type: 'Add', label: `Add “${q}”`, run: doAdd, add: true }] : [];
   const items = agentMode ? [] : [...askItem, ...addItem, ...navItems, ...searchItems];
 
@@ -103,7 +108,7 @@ export default function CommandPalette() {
           <input
             ref={inputRef}
             value={q}
-            placeholder={agentMode ? 'talk to HQ…' : 'Search, jump, add, or Ask HQ…'}
+            placeholder={agentMode ? 'talk to HQ V1…' : 'Search, jump, add, or Ask HQ V1…'}
             disabled={agentMode && (agent.busy || agent.actions.length > 0)}
             onChange={(e) => { setQ(e.target.value); setSel(0); }}
             onKeyDown={onInputKey}
@@ -153,7 +158,7 @@ export default function CommandPalette() {
           </div>
         )}
         <div className="cmdk-hint">
-          {agentMode ? 'chatting with HQ · esc close' : '↑↓ navigate · ↵ select · ✦ Ask HQ · esc close'}
+          {agentMode ? 'chatting with HQ V1 · esc close' : '↑↓ navigate · ↵ select · ✦ Ask HQ V1 · esc close'}
         </div>
       </div>
     </div>

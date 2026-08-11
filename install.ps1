@@ -88,37 +88,15 @@ try {
     if ($LASTEXITCODE -ne 0) { Write-Host '  Build failed - see output above.' -ForegroundColor Red; exit 1 }
 
     # --------------------------------------------------------- local model --
-    # If this machine has no Claude Code login, Jarvis will run on a local
-    # Ollama model (free, offline). Best effort; the setup wizard is the backstop.
-    $claudeCreds = Join-Path $env:USERPROFILE '.claude\.credentials.json'
-    if (-not (Test-Path $claudeCreds)) {
-        try {
-            $cmd = Get-Command ollama -ErrorAction SilentlyContinue
-            $ollamaExe = if ($cmd) { $cmd.Source } else { Join-Path $env:LOCALAPPDATA 'Programs\Ollama\ollama.exe' }
-            if (-not (Test-Path $ollamaExe)) {
-                $winget = Get-Command winget -ErrorAction SilentlyContinue
-                if ($winget) {
-                    Write-Host '  No Claude login found - installing Ollama (free local brain for Jarvis)...'
-                    winget install -e --id Ollama.Ollama --silent --accept-package-agreements --accept-source-agreements
-                } else {
-                    Write-Host '  Tip: install Ollama from https://ollama.com and Jarvis runs free + fully local.'
-                }
-            }
-            if (Test-Path $ollamaExe) {
-                $memGB = [math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB)
-                if ($memGB -ge 12) {
-                    $tags = (& $ollamaExe list) 2>$null
-                    if (-not ($tags | Select-String '^granite4\.1:8b')) {
-                        try { Start-Process $ollamaExe -ArgumentList 'serve' -WindowStyle Hidden -ErrorAction Stop; Start-Sleep 3 } catch {}
-                        Write-Host '  Downloading Jarvis local model (granite4.1:8b, ~5 GB) in the background...'
-                        Start-Process $ollamaExe -ArgumentList 'pull','granite4.1:8b' -WindowStyle Hidden
-                    }
-                } else {
-                    Write-Host '  Under 12 GB RAM - the setup wizard will fetch a smaller local model instead.'
-                }
-            }
-        } catch { Write-Host "  (Ollama setup skipped: $($_.Exception.Message))" }
-    }
+    # HQ ships with a FREE, FULLY LOCAL brain: Ollama. This installs it (via
+    # winget) if needed, starts the server, and pulls the model sized to this
+    # machine's RAM - so the AI agent works out of the box with no account and
+    # nothing leaving the machine. Best effort and non-fatal: HQ still opens if
+    # this is skipped, and `npm run os:model` re-runs it any time. Prefer Claude,
+    # OpenAI, or Gemini? A Claude Code login is picked up automatically; other
+    # providers are one edit in config\os.toml (see docs\SETUP.md).
+    Write-Host '  Setting up the local AI model (Ollama)...'
+    try { node scripts\ollama-setup.mjs } catch { Write-Host "  (Local-model setup skipped: $($_.Exception.Message))" }
 
     # ------------------------------------------------------------ shortcut --
     node electron\make-icon.mjs
@@ -127,7 +105,8 @@ try {
     Write-Host ''
     Write-Host '  Installed! Launching HQ - next time, double-click the HQ shortcut' -ForegroundColor Green
     Write-Host '  on your Desktop.'
-    Write-Host '  First launch shows the setup wizard - everything is skippable.'
+    Write-Host '  The AI agent runs on a free local model; add Claude/OpenAI/Gemini'
+    Write-Host '  any time (see docs\SETUP.md). Set your name and more in Settings.'
     Write-Host ''
     Start-Process wscript.exe -ArgumentList "`"$(Join-Path $HQ 'electron\HQ.vbs')`""
 } finally {

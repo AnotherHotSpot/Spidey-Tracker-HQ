@@ -19,7 +19,14 @@ export async function GET(req, { params }) {
 export async function PATCH(req, { params }) {
   const { id } = await params;
   const g = updateGoal(id, await body(req));
-  if (g.error) return err('not found', 404);
+  // Every failure used to be reported as 404 "not found". That was survivable
+  // only while `updateGoal`'s single error really was a missing id; now that it
+  // validates, a rejected cadence came back as "not found", which is both the
+  // wrong status and a lie about what went wrong.
+  if (g.error) {
+    const missing = /^No goal with id/.test(g.error);
+    return err(missing ? 'not found' : g.error, missing ? 404 : 400);
+  }
   return json(g);
 }
 

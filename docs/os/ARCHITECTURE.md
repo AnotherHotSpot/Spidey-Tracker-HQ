@@ -113,7 +113,10 @@ through exactly one file.
   same `sqlite-vec` table the vault uses once the brain grows.
 - **Distillation cost control.** Distillation sends raw events; at high volume
   it should pre-aggregate (counts, rollups) before spending tokens.
-- **Voice STT.** `whisper base.en` occasionally clips the word after the wake
-  phrase; `small.en` or a short post-wake buffer would help.
+- **Voice STT.** NVIDIA Parakeet Unified EN 0.6B (int8 NeMo transducer,
+  non-streaming) since v0.87.0 — replaced `whisper base.en`, whose accuracy and
+  post-wake first-word clipping were the top voice complaints. Occasional
+  clipping right after the wake phrase can still happen; a short post-wake
+  buffer would help.
 
 See `RUNBOOK.md` for setup and `THREAT_MODEL.md` for the security analysis.

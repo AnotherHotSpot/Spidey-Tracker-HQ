@@ -31,6 +31,7 @@ export default function Music() {
   const s = useMusic();
   const [query, setQuery] = useState('');
   const [embeds, setEmbeds] = useState([]);
+  const [saveErr, setSaveErr] = useState(null);
   const [embedInput, setEmbedInput] = useState('');
   const [showEmbeds, setShowEmbeds] = useState(false);
 
@@ -50,9 +51,18 @@ export default function Music() {
   }, [s.library, query]);
   const shown = filtered.slice(0, 400);
 
+  // Optimistic, but it must not LIE: a failed save used to leave the new embed
+  // on screen and gone on the next reload.
   async function saveEmbeds(list) {
+    const prev = embeds;
     setEmbeds(list);
-    await api.patch('/settings', { music_embeds: JSON.stringify(list) });
+    setSaveErr(null);
+    try {
+      await api.patch('/settings', { music_embeds: JSON.stringify(list) });
+    } catch (e) {
+      setEmbeds(prev);
+      setSaveErr(e.message);
+    }
   }
   function addEmbed() {
     if (!toEmbed(embedInput)) return;
@@ -76,6 +86,8 @@ export default function Music() {
           </div>
         )}
       </div>
+
+      {saveErr && <div className="form-err">Could not save your embeds — {saveErr}</div>}
 
       {/* Not configured — one-time setup instructions ------------------- */}
       {s.phase === 'unconfigured' && (

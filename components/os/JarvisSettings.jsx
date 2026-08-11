@@ -7,7 +7,7 @@ import { Badge } from '@/components/ui/badge';
 import { api } from '@/lib/api';
 import { useProtocols } from './useProtocols';
 
-// Jarvis Settings — his persona dials, voice behavior, and what he can reach,
+// Spidey Settings — the persona dials, voice behavior, and what he can reach,
 // all in one place. Switches/sliders write config/os.toml and take effect on his
 // next turn (the gates + prompt read config fresh — no restart). Arming the
 // shell needs a confirm; every change is recorded in /os/events.
@@ -102,7 +102,7 @@ export default function JarvisSettings() {
     const stale = /\b404\b/.test(err);
     return (
       <section>
-        <div className="page-head"><h1 className="page-title">Jarvis Settings</h1></div>
+        <div className="page-head"><h1 className="page-title">Spidey Settings</h1></div>
         <div className="jset-card">
           {stale ? (
             <>
@@ -132,7 +132,7 @@ export default function JarvisSettings() {
   return (
     <section>
       <div className="page-head">
-        <h1 className="page-title">Jarvis Settings</h1>
+        <h1 className="page-title">Spidey Settings</h1>
         {msg && <Badge>{msg}</Badge>}
       </div>
       <p className="jset-intro">
@@ -166,7 +166,7 @@ export default function JarvisSettings() {
           <h2>◆ Voice &amp; conversation</h2>
           <Row
             name="Conversation mode"
-            desc={`Warmer, conversational replies with a light “anything else, sir?” sign-off. The mic still returns to standby after each answer — say “${cfg.voice.wake_word || 'Jarvis'}” to start each request. (Only All Ears keeps the mic open.)`}
+            desc={`Warmer replies, and the mic stays open for follow-ups so you needn’t repeat the wake word — capped at a few turns per wake, then it returns to standby. OFF is the safe default: she answers only after “${cfg.voice.wake_word || 'hey ice'}”, so nearby conversation or a playing video can never be taken as a command.`}
           >
             <Switch checked={cfg.voice.conversation_mode} disabled={busy}
               onChange={(v) => setKey('voice.conversation_mode', v)} />
@@ -194,7 +194,7 @@ export default function JarvisSettings() {
             <Switch checked={!!protocols?.content?.active} onChange={(v) => flipProtocol('content', v)} />
           </Row>
           <Row name="All Ears Protocol"
-            desc="Keeps the mic open continuously — talk to Jarvis without saying his name or clicking, until you deactivate it.">
+            desc="Keeps the mic open continuously — talk to Spidey without saying the wake word or clicking, until you deactivate it.">
             <Switch checked={!!protocols?.all_ears?.active} onChange={(v) => flipProtocol('all_ears', v)} />
           </Row>
           <Row name="Study Mode Protocol"

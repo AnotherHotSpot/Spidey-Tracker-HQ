@@ -58,7 +58,13 @@ function DialogContent({
       <DialogPrimitive.Content
         data-slot="dialog-content"
         className={cn(
-          "fixed top-[50%] left-[50%] z-50 grid w-full max-w-[calc(100%-2rem)] translate-x-[-50%] translate-y-[-50%] gap-4 rounded-lg border bg-background p-6 shadow-lg duration-200 outline-none data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 sm:max-w-lg",
+          // `grid-cols-1 items-stretch` is not decoration: legacy.css defines a
+          // `.grid` CARD-GRID class (auto-fill 320px columns, align-items:start)
+          // and Tailwind's `grid` display utility has the identical name, so the
+          // legacy rule lands on every dialog. align-items:start is what made a
+          // capped-height dialog's body ignore its row and spill out of the
+          // panel instead of scrolling. Restate both so utilities win.
+          "fixed top-[50%] left-[50%] z-50 grid grid-cols-1 items-stretch w-full max-w-[calc(100%-2rem)] translate-x-[-50%] translate-y-[-50%] gap-4 rounded-lg border bg-background p-6 shadow-lg duration-200 outline-none data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 sm:max-w-lg",
           className
         )}
         {...props}>

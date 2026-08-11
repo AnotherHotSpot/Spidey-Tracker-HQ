@@ -6,9 +6,10 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { api } from '@/lib/api';
 
-// Your saved live feeds (Broadcastify IDs) — find your local police / fire /
-// EMS / air / rail feeds at broadcastify.com and add them by feed ID below.
-// Streaming only starts when you press play — HQ makes no calls until then.
+// Add your local police / fire / EMS feeds by Broadcastify ID using the "Add a
+// feed" form below. Streaming only starts when you press play — HQ makes no
+// calls until then.
+const DEFAULT_FEEDS = [];
 
 const streamUrl = (id) => `https://broadcastify.cdnstream1.com/${id}`;
 const feedPage = (id) => `https://www.broadcastify.com/listen/feed/${id}`;
@@ -23,6 +24,7 @@ function Eq() {
 
 export default function Scanner() {
   const [custom, setCustom] = useState([]);
+  const [saveErr, setSaveErr] = useState(null);
   const [playing, setPlaying] = useState(null); // feed id
   const [status, setStatus] = useState('idle'); // idle | loading | live | error
   const [volume, setVolume] = useState(0.9);
@@ -57,9 +59,18 @@ export default function Scanner() {
     el.play().then(() => setStatus('live')).catch(() => setStatus('error'));
   }
 
+  // Optimistic, but a failed save must not leave a feed on screen that the DB
+  // never received — it would vanish on the next reload with no explanation.
   async function saveCustom(list) {
+    const prev = custom;
     setCustom(list);
-    await api.patch('/settings', { scanner_feeds: JSON.stringify(list) });
+    setSaveErr(null);
+    try {
+      await api.patch('/settings', { scanner_feeds: JSON.stringify(list) });
+    } catch (e) {
+      setCustom(prev);
+      setSaveErr(e.message);
+    }
   }
   function addCustom() {
     const id = parseInt(form.id, 10);
@@ -71,7 +82,7 @@ export default function Scanner() {
     saveCustom(custom.filter((f) => f.id !== id));
   }
 
-  const feeds = custom;
+  const feeds = [...DEFAULT_FEEDS, ...custom];
   const active = feeds.find((f) => f.id === playing);
 
   return (
@@ -79,9 +90,11 @@ export default function Scanner() {
       <div className="page-head">
         <div>
           <h1 className="page-title">Scanner</h1>
-          <p className="page-sub">Live police / fire / EMS radio — add your local feeds</p>
+          <p className="page-sub">Live police / fire / EMS radio — add your local feeds by Broadcastify ID</p>
         </div>
       </div>
+
+      {saveErr && <div className="form-err">Could not save your feeds — {saveErr}</div>}
 
       {/* Now playing bar ------------------------------------------------ */}
       <div className={'now-playing' + (playing ? ' on' : '')}>
@@ -134,26 +147,21 @@ export default function Scanner() {
           );
         })}
 
-        {/* Getting-started / police note -------------------------------- */}
+        {/* Police note ------------------------------------------------- */}
         <Card className="feed-card">
           <div className="feed-head">
             <span className="play-btn ext">🚓</span>
             <div className="feed-info">
-              <span className="feed-name">Find your local feeds</span>
+              <span className="feed-name">Police on digital trunked systems</span>
               <span className="feed-desc">
-                Browse Broadcastify for your county's fire / EMS / air / rail feeds and add
-                them by feed ID below. Many police departments dispatch on P25 digital
-                trunked systems that aren't on Broadcastify — OpenMHz archives lots of
-                those near-live, per talkgroup.
+                Many police departments dispatch on a P25 digital trunked system —
+                not on Broadcastify. OpenMHz archives a lot of them near-live, per talkgroup.
               </span>
             </div>
           </div>
           <div className="feed-links">
-            <a href="https://www.broadcastify.com/listen/" target="_blank" rel="noreferrer noopener">
-              Broadcastify directory ↗
-            </a>
-            <a href="https://openmhz.com/systems" target="_blank" rel="noreferrer noopener">
-              OpenMHz systems ↗
+            <a href="https://openmhz.com/" target="_blank" rel="noreferrer noopener">
+              Find your local system on OpenMHz ↗
             </a>
           </div>
         </Card>
@@ -165,7 +173,7 @@ export default function Scanner() {
         <div className="task-add">
           <Input
             className="flex-1 min-w-0"
-            placeholder="Name — e.g. County Fire Dispatch"
+            placeholder="Name — e.g. Dutchess County Fire"
             value={form.name}
             onChange={(e) => setForm({ ...form, name: e.target.value })}
           />

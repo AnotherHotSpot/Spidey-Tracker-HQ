@@ -6,8 +6,8 @@ import { cn } from "@/lib/utils"
 //
 // The legacy look was padding-driven (no fixed height), 13px sans on the opaque
 // panel-solid fill, 5px corners, and an ember focus = accent border + a 2px ring
-// at 0.2 (`box-shadow: 0 0 0 2px rgba(255,106,58,.2)`), which is exactly
-// ring-2 ring-ring/20 (ring = --accent = #ff6a3a). Stock's h-9 / rounded-md /
+// at 0.2 (`box-shadow: 0 0 0 2px rgba(255,70,85,.2)`), which is exactly
+// ring-2 ring-ring/20 (ring = --accent = #ff4655). Stock's h-9 / rounded-md /
 // transparent / 3px-50% ring would have re-shaped every field in the app.
 function Input({
   className,

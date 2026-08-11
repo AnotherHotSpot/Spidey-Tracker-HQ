@@ -100,8 +100,8 @@ reload. Preference: `localStorage hq_voice_handsfree` (`0` = off).
 > *isolated* "Jarvis." has a weak onset the model can miss, but a real human
 > voice articulates the full name — the real-mic test is yours to run.
 
-**Setup once:** `npm run os:models` (downloads the four local models, ~300MB,
-into `data/os/models/` — wake word, VAD, whisper base.en, Piper voice).
+**Setup once:** `npm run os:models` (downloads the four local models, ~900MB,
+into `data/os/models/` — wake word, VAD, Parakeet Unified EN 0.6B, TTS voice).
 Set `[voice] enabled = true` in `config/os.toml`, restart HQ, then click the
 **orb** (bottom-right, any page) and grant the mic. The orb ring means the mic
 is hot; click again = kill switch (tracks stopped, socket closed, nothing
@@ -109,13 +109,19 @@ listens). `enabled = false` loads no models and registers no route at all.
 
 **Pipeline (all local, in a worker thread):** browser mic → 16k PCM over
 `/api/os/voice` → wake word (zipformer KWS, phrase configurable — encoded to
-BPE automatically) → Silero VAD (700ms endpoint, 30s ceiling) → whisper
-base.en → agent kernel → sentence-streamed Piper TTS back to the browser.
+BPE automatically) → Silero VAD (700ms endpoint, 30s ceiling) → NVIDIA
+Parakeet Unified EN 0.6B (int8 NeMo transducer, non-streaming — replaced
+whisper base.en in v0.87.0 for accuracy) → agent kernel → sentence-streamed
+TTS back to the browser.
 The only network call in a voice turn is the kernel's Claude call.
 
-**Persona:** `[voice] persona = "jarvis"` shapes spoken replies (composed
-British-butler AI, addresses you as sir); the voice itself is Piper's British
-male `en_GB-alan`. Swap voices by replacing the model folder and paths.
+**Persona:** `[voice] persona = "spidey"` shapes spoken replies (composed
+dry-wit AI); the voice is Kokoro's American male **`am_puck`** (light,
+playful — `[voice] kokoro_voice`; was British `bm_fable` until v0.87.1,
+changed per user request to sound like Spider-Man, user picked am_puck over
+am_fenrir/am_michael by ear in v0.87.2). Swap voices by editing the config
+knob; a new Kokoro voice caches on first synthesis (run any TTS once while
+online — am_fenrir/am_michael are already cached).
 
 **Confirmations by voice:** mutate tools are read back — *"Log $25.00 expense
 · Textbooks — confirm?"* — and execute only on "yes/confirm/do it". "No/
@@ -139,9 +145,9 @@ deactivate it — the on-device wake word is all that stays active otherwise.
 (`os_events` kind `voice.transcript`). Headless proof of the whole pipeline:
 `npm run os:voice-test` (TTS speaks the wake phrase into the mic path).
 
-**Known quirks:** whisper base.en sometimes clips the first word right after
-the wake word — a tiny pause after "Jarvis" helps; bump to whisper small.en by
-editing the model dir if your CPU can afford it.
+**Known quirks:** the STT can clip the first word right after the wake word —
+a tiny pause after the name helps. (Much rarer since the v0.87.0 Parakeet
+upgrade; the old whisper base.en did this constantly.)
 
 ## System access — Jarvis reaching your machine
 
@@ -212,10 +218,9 @@ confirmation + a clean session, but real).
 
 ## Obsidian bridge (Phase 4)
 
-**Setup:** point `[vault] path` in `config/os.toml` at your vault root
-(HQ can auto-detect your vault from Obsidian's
-registry — change it if you use a different vault). Restart HQ. Empty path
-= bridge fully off (no watcher, no indexing, tools say "not configured").
+**Setup:** point `[vault] path` in `config/os.toml` at your Obsidian vault root
+(e.g. `C:/Users/you/Documents/My Vault`). Restart HQ. Empty path = bridge fully
+off (no watcher, no indexing, tools say "not configured").
 
 **Read path:** on boot HQ indexes every `.md` (skipping `.obsidian`/`.git`/dot
 dirs) — frontmatter, `[[wikilinks]]`, `#tags`, and heading-chunked bodies into
@@ -305,22 +310,22 @@ and moves its mouth as it speaks. Open **◆ Jarvis** in the sidebar (or go to
 `/jarvis`). Speak ("Hey Jarvis…") or type — it runs the same kernel, so it can
 do everything the rest of HQ/OS can, with confirmation cards for mutations.
 
-- **The head.** Ships with a sculpted stand-in. Drop the real Alfred sculpt at
-  `frontend/public/models/alfred.obj` (see that folder's README for the ~2-min
-  download) and it swaps in automatically — no rebuild — inheriting the color
-  and animation. It's served live from that path, so a missing file just keeps
-  the stand-in.
-- **Animation (audio-reactive).** No rig needed: the mouth is a vertex-shader
-  displacement of the lower-face band driven by the voice amplitude — the TTS
-  playback level when speaking, your mic level when listening. Plus Fresnel-rim
-  glow, moving scanlines, bloom, blink, breathing, and a gentle look-at.
-- **Themes.** `[face] theme` = `holo` (cyan/teal, default), `ember` (HQ's fire),
-  or `chrome`. Switchable live from the corner buttons on the Jarvis screen.
-- **Attribution.** The Alfred sculpt is CC-BY (Robert Marzullo); the credit is
-  shown on the Jarvis screen — keep it if you share.
-- **No spend limit.** HQ/OS runs on your Claude subscription; there is no
-  per-call billing and the agent is never paused by a cost cap. `/os/usage`
-  shows plain activity (calls, tokens, cache, latency) — no money.
+- **The head.** Bring your own rigged `.glb`/`.gltf`/`.obj` head model and drop
+  it at the path in `[face] model_path` (`config/os.toml`) — served live, no
+  rebuild to swap. Ship nothing and a sculpted stand-in renders. Model files are
+  gitignored (per-machine, and often licensed), so none is bundled. See
+  `frontend/public/models/README.md`.
+- **Animation (audio-reactive).** The face moves with the voice amplitude — the
+  TTS playback level when speaking, your mic level when listening — so it lip
+  syncs without a phoneme rig.
+- **Theme.** Set the look via `[face] theme` in `config/os.toml`; the render
+  code lives in `components/jarvis/holoRenderer.js`.
+- **Attribution.** `[face] attribution` is shown on the agent screen — use it to
+  credit whatever model you supply, and honor its license before sharing.
+- **No spend limit by default.** HQ ships on a free local model (Ollama), so
+  there is no per-call billing and the agent is never paused by a cost cap. If
+  you switch to a paid Claude/OpenAI/Gemini key, `/os/usage` tracks calls,
+  tokens, cache, and latency for that lane.
 
 ## The shell (Phase 6)
 

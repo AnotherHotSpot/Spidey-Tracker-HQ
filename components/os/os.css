@@ -1,16 +1,20 @@
-/* HQ/OS skin — navy base, teal-cyan accents, monospace telemetry.
-   Every rule is scoped under .os-page so the ember theme is untouched. */
+/* HQ/OS skin — Spidey Tracker HUD: navy base, icy-cyan accents with a spidey-red headline,
+   monospace telemetry. Every rule is scoped under .os-page so the main
+   spidey theme is untouched. (--os-teal kept its name through the Spider-Man
+   overhaul the same way --ember/--gold did in globals.css — the var names are
+   referenced everywhere below; only the hues changed.) */
 
 .os-page {
   --os-bg: #0b1220;
   --os-bg-2: #111c2e;
-  --os-line: #1d2c44;
-  --os-teal: #22d3ee;
-  --os-teal-2: #2dd4bf;
+  --os-line: rgba(150, 224, 247, 0.28);
+  --os-teal: #96e0f7;
+  --os-teal-2: #b7ecff;
+  --os-red: #ff4655;
   --os-text: #d7e2f0;
   --os-dim: #7d90ab;
   --os-warn: #f5b34c;
-  --os-mono: 'Cascadia Code', 'Consolas', ui-monospace, monospace;
+  --os-mono: 'VT323', 'Cascadia Code', 'Consolas', ui-monospace, monospace;
 }
 
 .os-page .panel {
@@ -34,7 +38,7 @@
   color: var(--os-text);
   margin: 0;
 }
-.os-title span { color: var(--os-teal); }
+.os-title span { color: var(--os-red); }
 
 .os-status { display: flex; gap: 6px; flex-wrap: wrap; }
 .os-pill {
@@ -47,11 +51,11 @@
   color: var(--os-dim);
   background: var(--os-bg);
 }
-.os-pill.ok { color: var(--os-teal-2); border-color: rgba(45, 212, 191, 0.4); }
+.os-pill.ok { color: var(--os-teal-2); border-color: rgba(150, 224, 247, 0.4); }
 .os-pill.warn { color: var(--os-warn); border-color: rgba(245, 179, 76, 0.4); }
 .os-pill.thinking {
   color: var(--os-teal);
-  border-color: rgba(34, 211, 238, 0.5);
+  border-color: rgba(150, 224, 247, 0.5);
   animation: os-pulse 1.1s ease-in-out infinite;
 }
 .os-pill.awaiting_confirmation { color: var(--os-warn); border-color: rgba(245, 179, 76, 0.5); }
@@ -112,8 +116,8 @@
 .os-caret { color: var(--os-teal); animation: os-pulse 0.8s step-end infinite; }
 
 .os-confirm {
-  border: 1px solid rgba(34, 211, 238, 0.5);
-  background: rgba(34, 211, 238, 0.05);
+  border: 1px solid rgba(150, 224, 247, 0.5);
+  background: rgba(150, 224, 247, 0.05);
   border-radius: 5px;
   padding: 10px 12px;
   margin-left: 28px;
@@ -146,7 +150,7 @@
   color: var(--os-dim);
   cursor: pointer;
 }
-.os-btn.go { color: #06222a; background: var(--os-teal); border-color: var(--os-teal); font-weight: 600; }
+.os-btn.go { color: #071030; background: var(--os-teal); border-color: var(--os-teal); font-weight: 600; }
 .os-btn.go:hover:not(:disabled) { background: var(--os-teal-2); border-color: var(--os-teal-2); }
 .os-btn.no:hover:not(:disabled) { color: var(--os-text); }
 .os-btn.tiny { padding: 2px 8px; font-size: 10px; }
@@ -216,10 +220,10 @@
   font-size: 11.5px;
   color: var(--os-text);
   padding: 4px 12px;
-  border-bottom: 1px solid rgba(29, 44, 68, 0.6);
+  border-bottom: 1px solid rgba(150, 224, 247, 0.18);
 }
 .os-table td.r { text-align: right; color: var(--os-teal-2); }
-.os-table tr:hover td { background: rgba(34, 211, 238, 0.04); }
+.os-table tr:hover td { background: rgba(150, 224, 247, 0.04); }
 
 /* --- morning brief card ----------------------------------------------- */
 .brief-card {
@@ -230,7 +234,7 @@
   max-width: calc(100vw - 36px);
   z-index: 950;
   background: linear-gradient(180deg, var(--os-bg-2), var(--os-bg));
-  border: 1px solid rgba(45, 212, 191, 0.4);
+  border: 1px solid rgba(150, 224, 247, 0.4);
   border-radius: 8px;
   padding: 12px 14px;
   box-shadow: 0 8px 30px rgba(0, 0, 0, 0.45);
@@ -242,7 +246,7 @@
 .brief-status { font-family: var(--os-mono); font-size: 11px; color: var(--os-teal-2); }
 
 /* --- command palette agent mode --------------------------------------- */
-.cmdk-ask { color: var(--os-teal, #22d3ee); }
+.cmdk-ask { color: var(--os-teal, #5b7fff); }
 .cmdk-agent {
   max-height: 340px;
   overflow-y: auto;
@@ -253,8 +257,9 @@
 }
 /* the palette borrows the .os-page vars for its agent view */
 .cmdk.os-page {
-  --os-bg: #0b1220; --os-bg-2: #111c2e; --os-line: #1d2c44;
-  --os-teal: #22d3ee; --os-teal-2: #2dd4bf; --os-text: #d7e2f0; --os-dim: #7d90ab;
+  --os-bg: #0b1220; --os-bg-2: #111c2e; --os-line: rgba(150, 224, 247, 0.28);
+  --os-teal: #96e0f7; --os-teal-2: #b7ecff; --os-red: #ff4655;
+  --os-text: #d7e2f0; --os-dim: #7d90ab;
   --os-warn: #f5b34c; --os-mono: 'Cascadia Code', 'Consolas', ui-monospace, monospace;
 }
 
@@ -281,7 +286,7 @@
   cursor: pointer;
   white-space: nowrap;
 }
-.ev-row:hover { background: rgba(34, 211, 238, 0.05); }
+.ev-row:hover { background: rgba(150, 224, 247, 0.05); }
 .ev-id { color: #5a6b85; min-width: 46px; }
 .ev-ts { color: var(--os-dim); }
 .ev-src { color: var(--os-teal-2); min-width: 66px; }
@@ -305,7 +310,7 @@
 .brain-list { padding: 6px 12px; max-height: 62vh; overflow-y: auto; }
 .brain-item {
   padding: 8px 0;
-  border-bottom: 1px solid rgba(29, 44, 68, 0.6);
+  border-bottom: 1px solid rgba(150, 224, 247, 0.18);
 }
 .brain-text { color: var(--os-text); font-size: 13.5px; line-height: 1.4; }
 .brain-meta {
@@ -360,7 +365,7 @@
   font-size: 11px;
   align-items: baseline;
 }
-.os-event:hover { background: rgba(34, 211, 238, 0.05); }
+.os-event:hover { background: rgba(150, 224, 247, 0.05); }
 .os-event-ts { color: var(--os-dim); white-space: nowrap; }
 .os-event-actor { min-width: 62px; color: var(--os-teal); }
 .os-event-actor.user { color: var(--os-teal-2); }

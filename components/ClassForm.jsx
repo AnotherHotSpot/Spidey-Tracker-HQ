@@ -34,8 +34,26 @@ export default function ClassForm({ cls, onSaved, onClose, onDeleted }) {
       days: f.days.includes(d) ? f.days.filter((x) => x !== d) : [...f.days, d],
     });
 
+  // Mirrors the server's validateClass so the problem is caught at the field
+  // rather than as a 400 after a round trip. All of these used to save happily
+  // and then generate zero meetings with nothing saying why.
+  function localProblem() {
+    if (f.term_start && f.term_end && f.term_end < f.term_start) {
+      return 'Term end is before term start.';
+    }
+    if (f.start_time && f.end_time && f.end_time <= f.start_time) {
+      return 'End time must be after start time.';
+    }
+    return null;
+  }
+  // Not an error — plenty of classes have no fixed schedule — but the empty
+  // attendance record that follows needs explaining up front.
+  const noMeetings = f.term_start && f.term_end && f.days.length === 0;
+
   async function save() {
     if (!f.name.trim()) return setErr('Name is required.');
+    const problem = localProblem();
+    if (problem) return setErr(problem);
     setSaving(true);
     setErr(null);
     try {
@@ -51,8 +69,15 @@ export default function ClassForm({ cls, onSaved, onClose, onDeleted }) {
 
   async function remove() {
     if (!confirm(`Delete "${cls.name}" and all its occurrences?`)) return;
-    await api.del(`/classes/${cls.id}`);
-    onDeleted();
+    setSaving(true);
+    setErr(null);
+    try {
+      await api.del(`/classes/${cls.id}`);
+      onDeleted();
+    } catch (e) {
+      setErr(e.message);
+      setSaving(false);
+    }
   }
 
   return (
@@ -108,6 +133,12 @@ export default function ClassForm({ cls, onSaved, onClose, onDeleted }) {
           <Input type="date" value={f.term_end || ''} onChange={set('term_end')} />
         </label>
       </div>
+
+      {noMeetings && (
+        <p className="note">
+          No meeting days selected — this class will have no meetings and an empty attendance record.
+        </p>
+      )}
 
       <div className="field-row">
         <label className="field">

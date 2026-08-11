@@ -28,6 +28,21 @@ const DEFAULTS = {
     max_tool_turns: 8,
     max_tokens: 16000,
     effort: 'high',
+    // Reasoning effort for VOICE turns only ('low' | 'medium' | 'high' | 'off'
+    // = no override). Spoken replies are 1-3 sentences; the traces showed
+    // 1.6-2.3s of extended thinking per voice turn at default effort — 'low'
+    // removes most of it. Build Mode always runs at full power regardless.
+    voice_effort: 'low',
+    // Warm session (backend/os/llm/client.js WarmClaudeSession): keep ONE Agent
+    // SDK child alive per HQ session and feed it successive turns, instead of
+    // spawning a fresh child every turn. Measured: warm follow-ups reach first
+    // token in ~0.7s vs ~2.3s cold (and `claude -p` was ~2x slower than the SDK,
+    // so this stays on the SDK). The first turn still pays the cold boot; the
+    // cold path stays the automatic fallback if a warm child ever misbehaves.
+    warm_session: true,
+    // Close a warm child after this long with no turn (browser closed without a
+    // clean teardown); the next turn simply reboots it. 0 disables the timer.
+    warm_idle_ms: 900000, // 15 min
     // Persona dials (0-100), tuned live from the Jarvis Settings tab. `wit` =
     // how much dry humor/personality comes through; `depth` = how thorough his
     // answers are (spoken replies still stay brief). Fed into the system prompt.
@@ -88,21 +103,17 @@ const DEFAULTS = {
     // api: use ANTHROPIC_API_KEY (pay-as-you-go) even when a login exists.
     prefer: 'subscription',
     fallback: {
-      // The second lane (backend/os/llm/fallback.js): any OpenAI-compatible
+      // HQ's default brain (backend/os/llm/fallback.js): any OpenAI-compatible
       // endpoint — Ollama (local), ChatGPT, Gemini's compat path, or a custom
-      // base_url. Keys live in hq/.env under the env var the provider preset
-      // names (api_key_env overrides it).
-      //
-      // ENABLED by default in this distribution, in mode "auto": with a Claude
-      // login (or API key) Jarvis runs on Claude exactly as before and this
-      // lane never fires; without one, HQ tries a local Ollama at
-      // 127.0.0.1:11434 so Jarvis still works with no subscription and no
-      // cloud — install Ollama and `ollama pull granite4.1:8b` (or set
-      // `model`). Local and keyless; enabling this adds no external calls.
+      // base_url. This ships ENABLED and pointed at a local Ollama so a fresh
+      // install has a working, keyless agent out of the box. With mode "auto"
+      // and no Claude login it runs every turn; add a Claude login and that
+      // takes over automatically. Keys for cloud providers live in hq/.env
+      // under the env var the provider preset names (api_key_env overrides it).
       enabled: true,
       mode: 'auto',       // auto = only when Claude is unavailable | force = every turn
       provider: 'ollama', // ollama | openai | gemini | custom
-      model: '',          // empty = the provider preset's default model
+      model: '',          // empty = the provider preset's default model (granite4.1:8b)
       base_url: '',       // override the preset (required for provider = "custom")
       api_key_env: '',    // override the preset's key env var name
       // For reasoning models: sent as OpenAI-style reasoning_effort when set.
@@ -120,8 +131,8 @@ const DEFAULTS = {
   },
   voice: {
     enabled: false,
-    wake_word: 'jarvis',
-    persona: 'jarvis',        // jarvis | none — spoken-reply style
+    wake_word: 'hey spidey',
+    persona: 'spidey',        // spidey | none — spoken-reply style ('ice'/'jarvis' alias spidey)
     listen_window_ms: 8000,   // max wait for speech after the wake word
     confirm_window_ms: 12000, // max wait for a yes/no after a readback
     // Continuous conversation: after you wake him with his name, he keeps
@@ -129,7 +140,31 @@ const DEFAULTS = {
     // for conversation_window_ms or say a closing phrase ("that's all").
     conversation_mode: false,
     conversation_window_ms: 11000,
+    // How long the mic stays open after a reply that ENDS IN A QUESTION ("want
+    // me to go deeper on any of those?"), even with conversation_mode off —
+    // otherwise she asks and immediately stops listening, so the answer needs
+    // the wake word. Bounded: only when she asked, capped per wake, and it
+    // closes with a spoken stand-down instead of silence.
+    follow_up_window_ms: 15000,
+    // Cascade breaker: max consecutive conversation-mode turns per wake. A
+    // false wake near a TV used to snowball into hours of answered ambient
+    // speech; now the session returns to wake-word idle after this many
+    // follow-ups and saying the name refills the budget. All Ears is exempt.
+    conversation_max_turns: 6,
     kws_threshold: 0.2,       // lower = more sensitive wake word
+    // Audio replayed into the VAD when the wake word fires, so words spoken
+    // between the end of the name and the spotter's verdict aren't lost
+    // ("Spidey what's the time" said in one breath). 0 disables.
+    wake_preroll_ms: 350,
+    // Idle wake-net: while idle/thinking, transcribe speech IN MEMORY and wake
+    // on a leading "Spidey" the keyword spotter missed. Unmatched transcripts
+    // are discarded immediately — never posted, logged, or answered.
+    wake_stt_verify: true,
+    // Two-stage wake: a keyword-spotter hit must be CONFIRMED by transcribing
+    // the pre-roll buffer and finding the wake word at its start. The spotter
+    // is acoustic-only ("ice" lives inside nice/price/advice/"I see"); this is
+    // what stops ambient media from waking her. ~100-200ms per hit, in memory.
+    wake_verify: true,
     vad_barge_in: false,      // barge in on any speech (needs good echo cancel)
     vad_silence_ms: 700,      // trailing silence (ms) that ends an utterance; lower = snappier, risks clipping slow speech
     stt_threads: 2,
@@ -145,11 +180,40 @@ const DEFAULTS = {
     tts_voice: 'en_GB-alan-medium',
     tts_speaker: 0,           // speaker id for multi-speaker voices (vctk etc.)
   },
+  trace: {
+    // Latency tracing (backend/os/trace.js): a millisecond timeline of every
+    // voice/chat turn — capture, STT, context build, SDK startup, each model
+    // round trip, thinking, every tool, synthesis, playback — written live to
+    // data/trace/voice-latency.json. On by default: the cost is a few objects
+    // per turn plus one debounced file write, and the alternative is debugging
+    // voice latency blind.
+    enabled: true,
+    keep_turns: 40,    // turns retained in the JSON ring buffer (jsonl keeps all)
+    jsonl: true,       // also append each finished turn to voice-latency.jsonl
+    flush_ms: 120,     // debounce between file writes while a turn is running
+    max_turn_ms: 180000, // a turn open longer than this is closed as 'timeout'
+  },
+  lock: {
+    // Face-recognition lock screen (backend/os/lock.js + components/os/LockScreen).
+    // OFF until you enroll: an enabled-but-unenrolled lock is ignored rather
+    // than obeyed, so flipping this flag can never shut you out of your own app.
+    enabled: false,
+    // Re-lock after this many minutes with no request from the UI. 0 disables
+    // the idle re-lock (launch-only locking).
+    idle_minutes: 15,
+    // true = the face is the ONLY way past the lock screen and the passphrase
+    // field is hidden. Left false by default on purpose: a webcam that fails,
+    // a dark room, or new glasses would otherwise cost you the app until you
+    // edited this file by hand. The passphrase always works at the API level
+    // regardless — this only controls whether the UI offers it up front.
+    require_face: false,
+  },
   face: {
-    // The holographic Jarvis face (Alfred head at frontend/public/models/).
-    theme: 'ember',           // the one and only look (deep HQ red)
-    model_path: '/models/alfred.obj',
-    attribution: 'Alfred Head Stylized — Robert Marzullo (CC-BY)',
+    // The holographic Jarvis face (Spider-Man head at frontend/public/models/,
+    // cropped from the Brand New Day model by scripts/make-spidey-head.mjs).
+    theme: 'spidey',          // the one and only look (BND red/blue)
+    model_path: '/models/spiderman.glb',
+    attribution: 'Spider-Man: Brand New Day suit — fan model via Sketchfab',
   },
   brain: {
     enabled: true,
@@ -251,14 +315,12 @@ export const EDITABLE = {
   'agent.wit':                { type: 'int',     section: 'agent',        key: 'wit',   min: 0, max: 100 },
   'agent.depth':              { type: 'int',     section: 'agent',        key: 'depth', min: 0, max: 100 },
   'voice.conversation_mode':  { type: 'boolean', section: 'voice',        key: 'conversation_mode' },
-  // Set by the first-run setup wizard; both need a restart to take full
-  // effect (voice pipeline / billing mode are wired at boot).
-  'voice.enabled':            { type: 'boolean', section: 'voice',        key: 'enabled' },
-  'llm.prefer':               { type: 'enum',    section: 'llm',          key: 'prefer', values: ['subscription', 'api'] },
-  // The wizard's "local model" choice writes the RAM-sized Ollama tag here so
-  // the fallback lane and what `ollama pull` fetched can never disagree.
-  // Single token only (model tags have no spaces) — setTomlScalar's contract.
-  'llm.fallback.model':       { type: 'string',  section: 'llm.fallback', key: 'model', pattern: /^[\w.:-]+$/ },
+  // Lock screen. Safe to expose as a plain toggle because lockActive() ignores
+  // `enabled` until something is actually enrolled — flipping this on with no
+  // passphrase set does nothing rather than sealing the user out.
+  'lock.enabled':             { type: 'boolean', section: 'lock',         key: 'enabled' },
+  'lock.require_face':        { type: 'boolean', section: 'lock',         key: 'require_face' },
+  'lock.idle_minutes':        { type: 'int',     section: 'lock',         key: 'idle_minutes', min: 0, max: 240 },
 };
 
 // The current state of everything the Fetchers tab shows: the editable knobs
@@ -308,20 +370,9 @@ export function setConfigValue(path, value) {
     if (value < spec.min || value > spec.max) {
       throw new Error(`'${path}' must be between ${spec.min} and ${spec.max}.`);
     }
-  } else if (spec.type === 'enum') {
-    if (!spec.values.includes(value)) {
-      throw new Error(`'${path}' must be one of: ${spec.values.join(', ')}.`);
-    }
-  } else if (spec.type === 'string') {
-    if (typeof value !== 'string' || !spec.pattern.test(value)) {
-      throw new Error(`'${path}' must be a plain token (letters, digits, . : - _).`);
-    }
   }
   applyInMemory(config, path, value);
-  const literal =
-    spec.type === 'boolean' ? (value ? 'true' : 'false')
-    : spec.type === 'enum' || spec.type === 'string' ? `"${value}"`
-    : String(value);
+  const literal = spec.type === 'boolean' ? (value ? 'true' : 'false') : String(value);
   persist(spec.section, spec.key, literal);
   return { path, value };
 }

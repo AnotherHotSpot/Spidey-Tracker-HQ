@@ -34,6 +34,11 @@ export const STEPS = [
   { name: 'settings.get', method: 'GET', path: '/api/settings' },
   { name: 'settings.patch', method: 'PATCH', path: '/api/settings', ...j({ user_name: 'Parity' }) },
   { name: 'settings.after', method: 'GET', path: '/api/settings' },
+  // Unknown keys were dropped silently behind a 200, so a typo’d setting name
+  // looked exactly like a successful save.
+  { name: 'settings.unknownKey', method: 'PATCH', path: '/api/settings', ...j({ nonsense_key: '1' }), expect: 400 },
+  { name: 'settings.badEnum', method: 'PATCH', path: '/api/settings', ...j({ weather_unit: 'kelvin' }), expect: 400 },
+  { name: 'settings.goodEnum', method: 'PATCH', path: '/api/settings', ...j({ weather_unit: 'c' }) },
 
   // ---- today / calendar / review / suggestions ------------------------
   { name: 'today', method: 'GET', path: '/api/today' },
@@ -52,6 +57,10 @@ export const STEPS = [
   { name: 'suggestions', method: 'GET', path: '/api/suggestions' },
   { name: 'search.empty', method: 'GET', path: '/api/search' },
   { name: 'search.hit', method: 'GET', path: '/api/search?q=CS' },
+  // LIKE metacharacters used to be passed straight through, so searching for
+  // "%" matched every row instead of the literal character.
+  { name: 'search.wildcard', method: 'GET', path: '/api/search?q=%25' },
+  { name: 'search.underscore', method: 'GET', path: '/api/search?q=_' },
 
   // ---- classes lifecycle ----------------------------------------------
   { name: 'classes.list', method: 'GET', path: '/api/classes' },
@@ -83,6 +92,22 @@ export const STEPS = [
     ...j({ location: 'Room 2' }),
   },
   { name: 'classes.patch.404', method: 'PATCH', path: '/api/classes/999999', ...j({ location: 'x' }), expect: 404 },
+  // Schedule guards — each of these used to save happily and then generate
+  // zero meetings (or an inverted clock), with nothing saying so.
+  { name: 'classes.create.badTerm', method: 'POST', path: '/api/classes', ...j({ name: 'x', term_start: '2026-12-01', term_end: '2026-09-01' }), expect: 400 },
+  { name: 'classes.create.badTimes', method: 'POST', path: '/api/classes', ...j({ name: 'x', start_time: '15:00', end_time: '09:00' }), expect: 400 },
+  { name: 'classes.create.badDays', method: 'POST', path: '/api/classes', ...j({ name: 'x', days: 'Monday' }), expect: 400 },
+  // A partial PATCH must be checked against the row it is patching.
+  { name: 'classes.patch.badTerm', method: 'PATCH', path: (ctx) => `/api/classes/${ctx.classId}`, ...j({ term_end: '2020-01-01' }), expect: 400 },
+  { name: 'classes.archive', method: 'PATCH', path: (ctx) => `/api/classes/${ctx.classId}`, ...j({ active: 0 }) },
+  { name: 'classes.restore', method: 'PATCH', path: (ctx) => `/api/classes/${ctx.classId}`, ...j({ active: 1 }) },
+  {
+    name: 'classes.attendance',
+    method: 'GET',
+    path: (ctx) => `/api/classes/${ctx.classId}/attendance`,
+    save: (b, ctx) => (ctx.occId = b?.occurrences?.[0]?.id),
+  },
+  { name: 'classes.attendance.404', method: 'GET', path: '/api/classes/999999/attendance', expect: 404 },
 
   // ---- events lifecycle ------------------------------------------------
   { name: 'events.list', method: 'GET', path: '/api/events' },
@@ -121,6 +146,11 @@ export const STEPS = [
   { name: 'tasks.toggle.done', method: 'POST', path: (ctx) => `/api/tasks/${ctx.taskId}/toggle`, ...j({}) },
   { name: 'tasks.toggle.reopen', method: 'POST', path: (ctx) => `/api/tasks/${ctx.taskId}/toggle`, ...j({}) },
   { name: 'tasks.toggle.404', method: 'POST', path: '/api/tasks/999999/toggle', ...j({}), expect: 404 },
+  // Enum guards — a typo'd repeat used to be stored verbatim, leaving a task
+  // that looked recurring and silently never recurred.
+  { name: 'tasks.create.badRepeat', method: 'POST', path: '/api/tasks', ...j({ title: 'x', repeat: 'fortnightly' }), expect: 400 },
+  { name: 'tasks.create.badPriority', method: 'POST', path: '/api/tasks', ...j({ title: 'x', priority: 'urgent' }), expect: 400 },
+  { name: 'tasks.patch.badStatus', method: 'PATCH', path: (ctx) => `/api/tasks/${ctx.taskId}`, ...j({ status: 'maybe' }), expect: 400 },
 
   // ---- habits -----------------------------------------------------------
   { name: 'habits.list', method: 'GET', path: '/api/habits' },
@@ -134,19 +164,23 @@ export const STEPS = [
   },
   { name: 'habits.toggle.on', method: 'POST', path: (ctx) => `/api/habits/${ctx.habitId}/toggle`, ...j({}) },
   { name: 'habits.toggle.off', method: 'POST', path: (ctx) => `/api/habits/${ctx.habitId}/toggle`, ...j({}) },
+  // Rename preserves the log history; delete-and-recreate used to be the only
+  // way to fix a typo, and it cascades habit_logs.
+  { name: 'habits.rename', method: 'PATCH', path: (ctx) => `/api/habits/${ctx.habitId}`, ...j({ name: 'Parity habit renamed' }) },
+  { name: 'habits.rename.blank', method: 'PATCH', path: (ctx) => `/api/habits/${ctx.habitId}`, ...j({ name: '   ' }), expect: 400 },
+  { name: 'habits.patch.404', method: 'PATCH', path: '/api/habits/999999', ...j({ name: 'x' }), expect: 404 },
 
   // ---- budget -----------------------------------------------------------
   { name: 'budget.transactions', method: 'GET', path: '/api/budget/transactions' },
   // The UI always sends ?month= (Budget.jsx:19-21), so this is the real surface.
   { name: 'budget.budgets', method: 'GET', path: '/api/budget/budgets?month=2026-08' },
   { name: 'budget.summary', method: 'GET', path: '/api/budget/summary?month=2026-08' },
-  // PRE-EXISTING BUG (not introduced by the migration): both routes bind
-  // req.query.month straight into SQLite, and node:sqlite throws on undefined,
-  // so omitting the param 500s instead of defaulting via monthStr() or 400ing.
-  // Pinned here so the Next port reproduces it exactly — parity first, then fix
-  // it on both stacks in one deliberate change.
-  { name: 'budget.budgets.no-month', method: 'GET', path: '/api/budget/budgets', expect: 500 },
-  { name: 'budget.summary.no-month', method: 'GET', path: '/api/budget/summary', expect: 500 },
+  // Both routes used to bind an undefined month straight into SQLite and 500.
+  // That was pinned as a deliberate parity reproduction while Express and Next
+  // were diffed response-for-response; Express is gone, so they now default to
+  // the current month (v0.117.0).
+  { name: 'budget.budgets.no-month', method: 'GET', path: '/api/budget/budgets' },
+  { name: 'budget.summary.no-month', method: 'GET', path: '/api/budget/summary' },
   { name: 'budget.tx.invalid', method: 'POST', path: '/api/budget/transactions', ...j({ note: 'no date' }), expect: 400 },
   {
     name: 'budget.tx.create',
@@ -211,7 +245,15 @@ export const STEPS = [
     path: (ctx) => `/api/people/${ctx.personId}/connections`,
     body: (ctx) => ({ other_id: ctx.person2Id, relationship: 'knows', note: 'parity' }),
     expect: 201,
+    save: (b, ctx) => (ctx.connectionId = b?.connections?.[0]?.connection_id),
   },
+  {
+    name: 'people.connection.patch',
+    method: 'PATCH',
+    path: (ctx) => `/api/people/connections/${ctx.connectionId}`,
+    ...j({ relationship: 'close friend' }),
+  },
+  { name: 'people.connection.patch.404', method: 'PATCH', path: '/api/people/connections/999999', ...j({ relationship: 'x' }), expect: 404 },
   {
     name: 'people.interaction.invalid',
     method: 'POST',
@@ -227,6 +269,14 @@ export const STEPS = [
     expect: 201,
     save: (b, ctx) => (ctx.interactionId = b?.id),
   },
+  // The People tab edits logged notes in place, so PATCH is a live path now.
+  {
+    name: 'people.interaction.patch',
+    method: 'PATCH',
+    path: (ctx) => `/api/people/interactions/${ctx.interactionId}`,
+    ...j({ body: 'parity call, corrected', kind: 'met', date: '2026-08-02' }),
+  },
+  { name: 'people.interaction.patch.404', method: 'PATCH', path: '/api/people/interactions/999999', ...j({ body: 'x' }), expect: 404 },
   { name: 'groups.list', method: 'GET', path: '/api/groups' },
   {
     name: 'groups.create',
@@ -242,20 +292,55 @@ export const STEPS = [
     path: (ctx) => `/api/groups/${ctx.groupId}/members`,
     body: (ctx) => ({ person_id: ctx.personId }),
   },
+  {
+    name: 'groups.member.patch',
+    method: 'PATCH',
+    path: (ctx) => `/api/groups/${ctx.groupId}/members/${ctx.personId}`,
+    ...j({ group_role: 'parity lead', group_notes: 'per-group context' }),
+  },
+  {
+    name: 'groups.member.patch.notmember',
+    method: 'PATCH',
+    path: (ctx) => `/api/groups/${ctx.groupId}/members/${ctx.person2Id}`,
+    ...j({ group_role: 'nope' }),
+    expect: 404,
+  },
   { name: 'groups.patch', method: 'PATCH', path: (ctx) => `/api/groups/${ctx.groupId}`, ...j({ name: 'Parity Group 2' }) },
 
-  // ---- map ---------------------------------------------------------------
-  { name: 'map.list', method: 'GET', path: '/api/map' },
+  // ---- contacts on the map -------------------------------------------------
+  // /api/map is gone (v0.127.0). Personal geography is now a pin ON a person,
+  // so the surface to keep honest is people.patch accepting and returning
+  // coordinates — the contacts panel is unusable if that silently drops them.
   {
-    name: 'map.create',
-    method: 'POST',
-    path: '/api/map',
-    ...j({ label: 'Parity Place', lat: 44.56, lng: -123.28, kind: 'place' }),
-    save: (b, ctx) => (ctx.mapId = b?.id),
+    name: 'people.pin',
+    method: 'PATCH',
+    path: (ctx) => `/api/people/${ctx.personId}`,
+    ...j({ lat: 40.0, lng: -75.0 }),
+  },
+  {
+    name: 'people.unpin',
+    method: 'PATCH',
+    path: (ctx) => `/api/people/${ctx.personId}`,
+    ...j({ lat: null, lng: null }),
   },
 
   // ---- attendance ---------------------------------------------------------
   { name: 'attendance.pending', method: 'GET', path: '/api/attendance/pending' },
+  { name: 'attendance.summary', method: 'GET', path: '/api/attendance/summary' },
+  // Mark → clear, on a real occurrence of the class created above: the Classes
+  // tab's record is only trustworthy if a mis-tap can be taken back.
+  {
+    name: 'attendance.mark',
+    method: 'POST',
+    path: (ctx) => `/api/attendance/${ctx.occId}`,
+    ...j({ status: 'attended' }),
+  },
+  {
+    name: 'attendance.clear',
+    method: 'POST',
+    path: (ctx) => `/api/attendance/${ctx.occId}`,
+    ...j({ status: 'pending' }),
+  },
   { name: 'attendance.invalid-status', method: 'POST', path: '/api/attendance/1', ...j({ status: 'bogus' }), expect: 400 },
   { name: 'attendance.404', method: 'POST', path: '/api/attendance/999999', ...j({ status: 'attended' }), expect: 404 },
 
@@ -299,6 +384,13 @@ export const STEPS = [
     save: (b, ctx) => (ctx.goalId = b?.id),
   },
   { name: 'prod.goal.detail', method: 'GET', path: (ctx) => `/api/productivity/goals/${ctx.goalId}` },
+  // updateGoal validated NOTHING — a patch could store an unknown cadence,
+  // metric or status verbatim, and an unknown status drops the goal out of
+  // refreshGoalStatuses so it never advances again.
+  { name: 'prod.goal.badCadence', method: 'PATCH', path: (ctx) => `/api/productivity/goals/${ctx.goalId}`, ...j({ cadence: 'fortnightly' }), expect: 400 },
+  { name: 'prod.goal.badStatus', method: 'PATCH', path: (ctx) => `/api/productivity/goals/${ctx.goalId}`, ...j({ status: 'vibing' }), expect: 400 },
+  { name: 'prod.goal.badTarget', method: 'PATCH', path: (ctx) => `/api/productivity/goals/${ctx.goalId}`, ...j({ target_value: -1 }), expect: 400 },
+  { name: 'prod.goal.create.badTarget', method: 'POST', path: '/api/productivity/goals', ...j({ title: 'x', target_value: 'abc' }), expect: 400 },
   {
     name: 'prod.goal.progress',
     method: 'POST',
@@ -325,8 +417,10 @@ export const STEPS = [
   { name: 'quickadd.empty', method: 'POST', path: '/api/quickadd', ...j({ text: '' }), expect: 400 },
 
   // ---- resume ---------------------------------------------------------------------
-  // Note: the resume routes return the WHOLE résumé (getFullResume) from section
-  // and entry creates, not the created row — so ids are read back off the tree.
+  // A résumé is ONE JSON document (Reactive Resume v5) in `resumes.data`, not a
+  // tree of section/entry rows, so the old /sections and /entries endpoints are
+  // gone. Everything that used to POST a row now posts an OP against a document
+  // path, and every response carries the whole document under `data`.
   { name: 'resume.list', method: 'GET', path: '/api/resume' },
   { name: 'resume.create.invalid', method: 'POST', path: '/api/resume', ...j({}), expect: 400 },
   {
@@ -339,24 +433,52 @@ export const STEPS = [
   },
   { name: 'resume.get', method: 'GET', path: (ctx) => `/api/resume/${ctx.resumeId}` },
   { name: 'resume.404', method: 'GET', path: '/api/resume/999999', expect: 404 },
-  { name: 'resume.section.invalid', method: 'POST', path: (ctx) => `/api/resume/${ctx.resumeId}/sections`, ...j({}), expect: 400 },
-  { name: 'resume.section.404', method: 'POST', path: '/api/resume/999999/sections', ...j({ title: 'X' }), expect: 404 },
   {
-    name: 'resume.section',
-    method: 'POST',
-    path: (ctx) => `/api/resume/${ctx.resumeId}/sections`,
-    ...j({ title: 'Parity Experience', kind: 'entries' }),
-    expect: 201,
-    save: (b, ctx) => (ctx.sectionId = b?.sections?.at(-1)?.id),
+    name: 'resume.contact',
+    method: 'PUT',
+    path: (ctx) => `/api/resume/${ctx.resumeId}`,
+    ...j({ full_name: 'Parity Person', headline: 'Parity headline' }),
   },
   {
-    name: 'resume.entry',
+    name: 'resume.ops',
     method: 'POST',
-    path: (ctx) => `/api/resume/sections/${ctx.sectionId}/entries`,
-    ...j({ title: 'Engineer', organization: 'Parity Corp', bullets: ['Shipped parity'] }),
-    expect: 201,
+    path: (ctx) => `/api/resume/${ctx.resumeId}/ops`,
+    ...j({
+      ops: [
+        { op: 'set', path: 'sections.experience.title', value: 'Parity Experience' },
+        {
+          op: 'insert',
+          path: 'sections.experience.items',
+          value: { id: 'parity-item', company: 'Parity Corp', position: 'Engineer', description: '<ul><li>Shipped parity</li></ul>' },
+        },
+      ],
+    }),
   },
-  { name: 'resume.entry.404', method: 'POST', path: '/api/resume/sections/999999/entries', ...j({ title: 'x' }), expect: 400 },
+  {
+    name: 'resume.ops.set-by-id',
+    method: 'POST',
+    path: (ctx) => `/api/resume/${ctx.resumeId}/ops`,
+    ...j({ ops: [{ op: 'set', path: 'sections.experience.items.#parity-item.location', value: 'Remote' }] }),
+  },
+  // A path naming an item that isn't there must fail the whole batch, not
+  // silently create one.
+  {
+    name: 'resume.ops.bad-path',
+    method: 'POST',
+    path: (ctx) => `/api/resume/${ctx.resumeId}/ops`,
+    ...j({ ops: [{ op: 'set', path: 'sections.experience.items.#ghost.company', value: 'x' }] }),
+    expect: 400,
+  },
+  {
+    name: 'resume.ops.invalid',
+    method: 'POST',
+    path: (ctx) => `/api/resume/${ctx.resumeId}/ops`,
+    ...j({ nope: true }),
+    expect: 400,
+  },
+  { name: 'resume.ops.404', method: 'POST', path: '/api/resume/999999/ops', ...j({ ops: [{ op: 'set', path: 'basics.name', value: 'x' }] }), expect: 400 },
+  { name: 'resume.master', method: 'POST', path: (ctx) => `/api/resume/${ctx.resumeId}/master`, ...j({}) },
+  { name: 'resume.master.404', method: 'POST', path: '/api/resume/999999/master', ...j({}), expect: 404 },
   { name: 'resume.duplicate', method: 'POST', path: (ctx) => `/api/resume/${ctx.resumeId}/duplicate`, ...j({}), expect: 201 },
 
   // ---- music ---------------------------------------------------------------------
@@ -380,6 +502,9 @@ export const STEPS = [
   { name: 'os.brain.review', method: 'GET', path: '/api/os/brain/review' },
   { name: 'os.events', method: 'GET', path: '/api/os/events' },
   { name: 'os.events.sources', method: 'GET', path: '/api/os/events/sources' },
+  { name: 'os.trace', method: 'GET', path: '/api/os/trace' },
+  { name: 'os.trace.stats', method: 'GET', path: '/api/os/trace?stats=1' },
+  { name: 'os.trace.unknown', method: 'GET', path: '/api/os/trace?turn=T9999', expect: 404 },
   // Exercised for status/coverage, but NOT byte-compared across stacks: the
   // brief's body is prose written by Claude, so two calls legitimately differ
   // ("Today is back-loaded and tight in the middle…" vs "Today's real
@@ -410,7 +535,9 @@ export const STEPS = [
 
   // ---- deletes last, so the reads above had data to work with ---------------------------
   { name: 'resume.delete', method: 'DELETE', path: (ctx) => `/api/resume/${ctx.resumeId}` },
-  { name: 'map.delete', method: 'DELETE', path: (ctx) => `/api/map/${ctx.mapId}` },
+  { name: 'people.interaction.delete', method: 'DELETE', path: (ctx) => `/api/people/interactions/${ctx.interactionId}` },
+  { name: 'people.connection.delete', method: 'DELETE', path: (ctx) => `/api/people/connections/${ctx.connectionId}` },
+  { name: 'groups.member.delete', method: 'DELETE', path: (ctx) => `/api/groups/${ctx.groupId}/members/${ctx.personId}` },
   { name: 'groups.delete', method: 'DELETE', path: (ctx) => `/api/groups/${ctx.groupId}` },
   { name: 'people.delete2', method: 'DELETE', path: (ctx) => `/api/people/${ctx.person2Id}` },
   { name: 'people.delete', method: 'DELETE', path: (ctx) => `/api/people/${ctx.personId}` },

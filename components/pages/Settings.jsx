@@ -10,6 +10,7 @@ import EmailTemplates from '@/components/EmailTemplates';
 import DataBackup from '@/components/DataBackup';
 import { devTabsOn } from '@/lib/devtabs';
 import { handsFreeOn } from '@/components/os/VoiceOrb';
+import LockSettings from '@/components/os/LockSettings';
 
 export default function Settings() {
   const [settings, setSettings] = useState(null);
@@ -17,6 +18,7 @@ export default function Settings() {
   const [weatherLoc, setWeatherLoc] = useState('');
   const [weatherUnit, setWeatherUnit] = useState('f');
   const [msg, setMsg] = useState(null);
+  const [loadErr, setLoadErr] = useState(null);
   // Both read localStorage, which does not exist during Next's prerender.
   // Start from each flag's documented default, then hydrate from storage on
   // mount — so the server HTML and the first client render agree.
@@ -41,25 +43,29 @@ export default function Settings() {
   }
 
   useEffect(() => {
+    // Was a bare .then(): a failed load left the page on "Loading…" forever.
     api.get('/settings').then((s) => {
       setSettings(s);
       setName(s.user_name || '');
       setWeatherLoc(s.weather_location || '');
       setWeatherUnit((s.weather_unit || 'f').toLowerCase() === 'c' ? 'c' : 'f');
-    });
+    }).catch((e) => setLoadErr(e.message));
     api.get('/os/health').then(setVoiceHealth).catch(() => {});
   }, []);
 
-  async function saveName() {
-    await api.patch('/settings', { user_name: name });
-    setMsg('Saved.');
+  // Both said "Saved." unconditionally — including when the save had failed.
+  async function save(patch) {
+    try {
+      await api.patch('/settings', patch);
+      setMsg('Saved.');
+    } catch (e) {
+      setMsg(`Could not save — ${e.message}`);
+    }
   }
+  const saveName = () => save({ user_name: name });
+  const saveWeather = () => save({ weather_location: weatherLoc.trim(), weather_unit: weatherUnit });
 
-  async function saveWeather() {
-    await api.patch('/settings', { weather_location: weatherLoc.trim(), weather_unit: weatherUnit });
-    setMsg('Saved.');
-  }
-
+  if (loadErr) return <Card className="text-destructive border-destructive">Couldn’t load settings — {loadErr}</Card>;
   if (!settings) return <Card className="text-muted-foreground">Loading…</Card>;
 
   return (
@@ -116,14 +122,16 @@ export default function Settings() {
           <CardTitleEmber>Voice</CardTitleEmber>
           <label className="field" style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
             <input type="checkbox" checked={handsFree} onChange={(e) => toggleHandsFree(e.target.checked)} style={{ width: 'auto' }} disabled={voiceHealth && !voiceHealth.voice} />
-            <span>Hands-free — always listen for “{voiceHealth?.wake_word || 'Jarvis'}”</span>
+            <span>Hands-free — always listen for “{voiceHealth?.wake_word || 'Spidey'}”</span>
           </label>
           <p className="muted" style={{ marginTop: 6, fontSize: 12.5 }}>
             {voiceHealth && !voiceHealth.voice
               ? 'Voice is off in config/os.toml — enable it there first.'
-              : 'When on, the mic arms automatically on every load, so you never click — just say his name. The first time in a browser may ask for microphone permission once; after that it’s automatic. Click the floating head any time to mute.'}
+              : 'When on, the mic arms automatically on every load, so you never click — just say her name. The first time in a browser may ask for microphone permission once; after that it’s automatic. Click the floating head any time to mute.'}
           </p>
         </Card>
+
+        <LockSettings />
 
         <Card>
           <CardTitleEmber>Advanced</CardTitleEmber>

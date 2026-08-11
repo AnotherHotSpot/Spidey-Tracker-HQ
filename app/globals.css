@@ -17,8 +17,14 @@
  * so it outranked Tailwind's layered utilities, and its components rely on
  * that. It cannot bleed into the rest of HQ: every selector in
  * components/osiris/osiris.css is scoped under .osiris-root.
+ *
+ * `resume` sits after `tracker` for the same reason, in the opposite direction:
+ * the résumé sheet is a WHITE PRINTED PAGE living inside a dark pixel-art app,
+ * so it has to outrank the tracker skin (which restyles body, panels, buttons
+ * and pins app-wide). Like osiris it cannot leak — every selector in
+ * components/resume/sheet.css is scoped under [data-page].
  */
-@layer theme, base, legacy, components, utilities, osiris;
+@layer theme, base, legacy, components, utilities, tracker, resume, osiris;
 
 @import 'tailwindcss';
 @import 'tw-animate-css';
@@ -28,53 +34,95 @@
  * nothing as pages convert. Anything still in it is a page still to do. */
 @import './legacy.css' layer(legacy);
 
-/* The ember theme, as tokens.
+/* The Spidey Tracker pixel chrome — bit-borders, pixel type, frame, rulers,
+ * ticker, scrollbars. Sits in its own layer AFTER utilities so the retro skin
+ * outranks both legacy component classes and Tailwind arbitrary values, but
+ * still yields to the scoped OSIRIS console. */
+@import './tracker.css' layer(tracker);
+
+/* The Spidey theme, as tokens — HQ's Spider-Man (Brand New Day) overhaul:
+ * near-black navy surfaces, Spidey-red accents, web-shooter blue as the
+ * second hue.
  *
  * HQ is dark-only by design — there is no light mode and no theme toggle, so
  * there is no `.dark` variant here.
  *
- * ONE source of truth: the palette below is the ORIGINAL block from
- * frontend/src/styles.css:1-20, name-for-name and value-for-value. Those names
- * are load-bearing — app/legacy.css still makes 419 var() references to them
- * while it is being dismantled — so they must not be renamed until legacy.css
- * is gone.
+ * ONE source of truth: the palette below keeps the ORIGINAL ember-era token
+ * NAMES name-for-name. Those names are load-bearing — app/legacy.css still
+ * makes 419 var() references to them while it is being dismantled — so they
+ * must not be renamed until legacy.css is gone. Two names now lie about their
+ * hue and that is deliberate:
+ *   --ember is the LIGHT WEB-RED  (soft red glow accents)
+ *   --gold  is the TRACKER CYAN   (secondary/tech hue, positives, chart-2)
  *
  * shadcn is layered on top in @theme inline BELOW, mapping its semantic names
  * into --color-* space only. That indirection is deliberate: shadcn components
  * only ever read Tailwind utilities (bg-primary, hover:bg-accent, ring-ring/50),
  * so nothing needs a bare --accent/--muted var — and defining those would
  * collide head-on with the legacy palette, where:
- *   --accent is the ORANGE  (shadcn's accent is a hover surface)
- *   --muted  is muted TEXT  (shadcn's muted is a surface)
+ *   --accent is the RED    (shadcn's accent is a hover surface)
+ *   --muted  is muted TEXT (shadcn's muted is a surface)
  */
 :root {
-  --bg: #140806;
-  --panel: rgba(32, 16, 12, 0.82);
-  --panel-solid: #1d0f0b;
-  --panel-2: #2a1613;
-  --border: #4a271e;
-  --border-soft: #35190f;
-  --accent: #ff6a3a;
-  --accent-2: #e2401f;
-  --ember: #ff8c42;
-  --gold: #ffbf47;
-  --text: #f6e7df;
-  --muted: #b28a7b;
-  --warn: #f2a63c;
-  --danger: #ff5147;
-  --pos: #ffbf47;
+  /* Spidey Tracker pixel palette — sampled 1:1 off spideytracker.com's actual
+   * sprite sheets (frame tiles, map pins, notification plates), not eyeballed:
+   *   frame teal   #3997bb / #2976a0 / #154f80   (the big page frame)
+   *   ink          #1e1e14                        (every sprite's outline)
+   *   panel navy   #0e1c3b                        (x-feed / detail panels)
+   *   map indigo   #0d1055, radar navy #031834    (map backdrop)
+   *   tracker cyan #96e0f7, icy grid #a7e1ff, measure #7ecff4
+   *   pins         green #52b375 / red #ec5147 / blue #7ecff4 / white #f2f2f2
+   *   CTA plate    #ffd988 -> #f89d51              (yellow buttons)
+   *   ticker plate #2c2c2c / #3b3b3b               (charcoal marquee)
+   * Legacy token NAMES stay (legacy.css still var()s them); values move. */
+  --bg: #041028;
+  --panel: rgba(14, 28, 59, 0.94);
+  --panel-solid: #0e1c3b;
+  --panel-2: #16294f;
+  --border: rgba(150, 224, 247, 0.32);
+  --border-soft: rgba(150, 224, 247, 0.15);
+  --accent: #ec5147;
+  --accent-2: #c93a31;
+  --ember: #feaca6;
+  --gold: #96e0f7;
+  --text: #eaf6ff;
+  --muted: #8fa8c9;
+  --warn: #f89d51;
+  --danger: #ec5147;
+  --pos: #52b375;
 
-  --mono: 'Courier New', 'Cascadia Mono', ui-monospace, Menlo, Consolas, monospace;
-  --sans: system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+  /* Tracker chrome ramp (new names — the site pieces the old tokens can't say). */
+  --frame: #3997bb;
+  --frame-2: #2976a0;
+  --frame-deep: #154f80;
+  --ink: #1e1e14;
+  --plate: #a7e1ff;
+  --plate-2: #7ecff4;
+  --cta: #ffd988;
+  --cta-2: #f89d51;
+  --charcoal: #2c2c2c;
+  --charcoal-2: #3b3b3b;
+  --indigo: #0d1055;
+  --radar: #031834;
+  --pin-green: #52b375;
+  --pin-red: #ec5147;
+  --pin-blue: #7ecff4;
+  --pin-white: #f2f2f2;
 
-  --radius: 0.5rem;
+  /* VT323 = videotext pixel body (PF Videotext Pro stand-in); Bitcount Prop
+   * Single = the dotted wordmark face. Both bundled via @fontsource. */
+  --mono: 'VT323', 'Cascadia Mono', ui-monospace, Menlo, Consolas, monospace;
+  --sans: 'VT323', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --pixel: 'Bitcount Prop Single', 'VT323', monospace;
+
+  --radius: 0px; /* the tracker is square — stepped bit-borders, no rounding */
 
   /* Raw vars for the few shadcn components that read them directly rather than
    * through a utility class (charts, sidebar). No legacy collisions here. */
   --chart-1: var(--accent);
   --chart-2: var(--gold);
-  --chart-3: var(--ember);
-  --chart-4: var(--accent-2);
+  --chart-3: var(--pin-green);
+  --chart-4: var(--pin-blue);
   --chart-5: var(--warn);
 }
 
@@ -89,7 +137,7 @@
   --color-popover-foreground: var(--text);
 
   --color-primary: var(--accent);
-  --color-primary-foreground: #1a0a05;
+  --color-primary-foreground: #1c060c;
   --color-secondary: var(--panel-2);
   --color-secondary-foreground: var(--text);
 
@@ -100,7 +148,7 @@
   --color-accent-foreground: var(--ember);
 
   --color-destructive: var(--danger);
-  --color-destructive-foreground: #1a0a05;
+  --color-destructive-foreground: #1c060c;
 
   --color-border: var(--border);
   --color-input: var(--border);
@@ -115,14 +163,15 @@
   --color-sidebar: var(--panel-solid);
   --color-sidebar-foreground: var(--text);
   --color-sidebar-primary: var(--accent);
-  --color-sidebar-primary-foreground: #1a0a05;
+  --color-sidebar-primary-foreground: #1c060c;
   --color-sidebar-accent: var(--panel-2);
   --color-sidebar-accent-foreground: var(--ember);
   --color-sidebar-border: var(--border-soft);
   --color-sidebar-ring: var(--accent);
 
-  /* The ember ramp under its own names, for the places where a semantic name
-   * would be a lie (a flame is not "primary", gold is not "chart-2"). */
+  /* The spidey ramp under its old ember-era names, for the places where a
+   * semantic name would be a lie (a glow is not "primary", the web blue is
+   * not "chart-2"). */
   --color-ember: var(--ember);
   --color-ember-gold: var(--gold);
   --color-ember-warn: var(--warn);
@@ -132,12 +181,46 @@
   --color-panel-2: var(--panel-2);
   --color-border-soft: var(--border-soft);
 
-  --radius-lg: var(--radius);
-  --radius-md: calc(var(--radius) - 2px);
-  --radius-sm: calc(var(--radius) - 4px);
+  /* Square everywhere — calc(0px - 2px) would be an invalid negative radius,
+   * so the derived steps are pinned to 0 rather than computed. */
+  --radius-lg: 0px;
+  --radius-md: 0px;
+  --radius-sm: 0px;
 
   --font-sans: var(--sans);
   --font-mono: var(--mono);
+  --font-pixel: var(--pixel);
+
+  /* ---- résumé sheet tokens (`rr` = Reactive Resume) -------------------------
+   *
+   * The ported templates are written against Tailwind classes like
+   * `text-primary`, `bg-primary` and `p-custom`, where "primary" means THE
+   * RÉSUMÉ'S OWN ACCENT COLOUR. In HQ, `--color-primary` is already claimed:
+   * it maps to `--accent`, the Spidey red. Porting those classes verbatim would
+   * have painted every résumé template HQ red with no error anywhere — the
+   * single most likely silent failure in this port. So the sheet gets its own
+   * namespace, and `text-rr-primary` is what the templates actually use.
+   *
+   * `inline` matters: these resolve to the var at use time, so the per-document
+   * values that components/resume/Page.jsx sets on [data-page] win. The
+   * fallbacks below only apply outside a page (e.g. a template thumbnail). */
+  --color-rr-primary: var(--rr-primary, rgb(220 38 38));
+  --color-rr-text: var(--rr-text, rgb(0 0 0));
+  --color-rr-bg: var(--rr-bg, rgb(255 255 255));
+
+  /* Page margins and column gaps, straight from metadata.page. Upstream had a
+   * single `--margin`; v5 splits x and y, so there are two of each. */
+  --spacing-mx: var(--rr-margin-x, 14pt);
+  --spacing-my: var(--rr-margin-y, 12pt);
+  --spacing-gx: var(--rr-gap-x, 4pt);
+  --spacing-gy: var(--rr-gap-y, 6pt);
+
+  /* A line-height scale that tracks the user's typography setting, so
+   * `leading-rr-snug` stays proportional when they loosen the document. */
+  --leading-rr-tight: calc(var(--rr-line-height, 1.5) - 0.4);
+  --leading-rr-snug: calc(var(--rr-line-height, 1.5) - 0.2);
+  --leading-rr-normal: var(--rr-line-height, 1.5);
+  --leading-rr-relaxed: calc(var(--rr-line-height, 1.5) + 0.3);
 }
 
 /* Full-bleed host for the OSIRIS console (app/(app)/osiris/page.jsx).
@@ -188,19 +271,23 @@
 }
 
 @layer base {
-  /* The ember hearth. Lifted from styles.css:27-38 — this gradient stack IS the
-   * HQ look, and no Tailwind utility expresses it honestly. */
+
+  /* The tracker-map backdrop: deep radar navy shading into the site's map
+   * indigo up top, with the icy coordinate grid the Spidey Tracker map draws
+   * over its ocean — faint 90px graticule lines in grid-cyan. */
   body {
     margin: 0;
     color: var(--text);
     font-family: var(--sans);
-    font-size: 14px;
-    line-height: 1.45;
+    font-size: 16px; /* VT323 runs small; 16px reads like 13px system sans */
+    line-height: 1.4;
     -webkit-font-smoothing: antialiased;
     background:
-      radial-gradient(900px 480px at 88% -12%, rgba(255, 140, 66, 0.07), transparent 62%),
-      radial-gradient(1200px 620px at 50% 118%, #5a1a09 0%, #2a0d07 42%, #140806 72%),
-      #100604;
+      repeating-linear-gradient(0deg, rgba(167, 225, 255, 0.045) 0 1px, transparent 1px 90px),
+      repeating-linear-gradient(90deg, rgba(167, 225, 255, 0.045) 0 1px, transparent 1px 90px),
+      radial-gradient(1100px 560px at 50% -14%, rgba(13, 16, 85, 0.75), transparent 64%),
+      linear-gradient(180deg, #071638 0%, #041028 46%, #031834 100%),
+      #031834;
     min-height: 100vh;
   }
 }

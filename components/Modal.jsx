@@ -28,8 +28,15 @@ export default function Modal({ title, onClose, children, footer, wide }) {
     <Dialog open onOpenChange={(next) => { if (!next) onClose(); }}>
       <DialogContent
         showCloseButton
+        // Radix warns when a dialog has no description; these are forms whose
+        // title says everything, so opt out rather than invent filler text.
+        aria-describedby={undefined}
         className={cn(
           'gap-0 rounded-[10px] border border-border bg-panel-solid p-0',
+          // Never taller than the window, and the BODY is what scrolls — the
+          // header/footer stay pinned. Without this a long form (Add person)
+          // just grew past the viewport with no way to reach the Save button.
+          'max-h-[calc(100dvh-2rem)] grid-rows-[auto_minmax(0,1fr)_auto]',
           // the old shadow: depth + the ember bloom that makes it feel lit
           'shadow-[0_24px_70px_rgba(0,0,0,0.6),0_0_40px_rgba(226,64,31,0.12)]',
           wide ? 'sm:max-w-[620px]' : 'sm:max-w-[460px]'
@@ -41,7 +48,10 @@ export default function Modal({ title, onClose, children, footer, wide }) {
           </DialogTitle>
         </DialogHeader>
 
-        <div className="px-[18px] py-4">{children}</div>
+        {/* min-h-0 is load-bearing: a grid item's automatic minimum size is its
+            content, so without it the body just grows past its 1fr row and
+            spills out of the panel instead of scrolling. */}
+        <div className="min-h-0 overflow-y-auto overscroll-contain px-[18px] py-4">{children}</div>
 
         {footer && (
           <DialogFooter className="border-t border-border-soft px-[18px] py-3 sm:justify-start">

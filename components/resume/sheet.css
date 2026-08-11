@@ -1,0 +1,259 @@
+/* The résumé sheet — a white printed page living inside a dark pixel-art app.
+ *
+ * EVERY selector here is scoped under [data-page]. That is not tidiness, it is
+ * the whole containment strategy: this file carries a `* { border-color:
+ * currentColor }` reset and a set of prose rules that upstream Reactive Resume
+ * applies globally, and either of those loose in HQ would restyle the entire
+ * application. It lives in @layer resume (declared in app/globals.css) so it
+ * outranks the tracker pixel skin, which restyles body/panels/buttons app-wide.
+ *
+ * Geometry is in MILLIMETRES, not pixels. Upstream sizes pages as
+ * `mm * 3.78` px, which gives 793.8px for A4 where the true CSS value is
+ * 793.7px; that fraction of a pixel is enough for the printer to emit a blank
+ * sheet after every page. Using mm lets the browser do the conversion exactly.
+ */
+
+@layer resume {
+  /* ---- the page box ------------------------------------------------------ */
+
+  [data-page] {
+    /* Per-document values are set as inline styles by components/resume/Page.jsx;
+     * these are the fallbacks that keep a page renderable on its own. */
+    --rr-primary: rgb(220 38 38);
+    --rr-text: rgb(0 0 0);
+    --rr-bg: rgb(255 255 255);
+    --rr-margin-x: 14pt;
+    --rr-margin-y: 12pt;
+    --rr-gap-x: 4pt;
+    --rr-gap-y: 6pt;
+    --rr-line-height: 1.5;
+    --rr-font-size: 10pt;
+    --rr-body-font: 'IBM Plex Serif', Georgia, serif;
+    --rr-heading-font: var(--rr-body-font);
+
+    position: relative;
+    box-sizing: border-box;
+    width: var(--rr-page-width, 210mm);
+    /* min-height, not height: a page may grow past its format rather than
+     * clipping the user's content. The overflow warning tells them about it. */
+    min-height: var(--rr-page-height, 297mm);
+    margin: 0 auto;
+    background: var(--rr-bg);
+    color: var(--rr-text);
+    font-family: var(--rr-body-font);
+    font-size: var(--rr-font-size);
+    line-height: var(--rr-line-height);
+    font-variant-ligatures: none;
+    /* Chromium drops filled panels (sidebars, header bands) at print time
+     * unless the page opts in. */
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+
+  /* Upstream sets this globally so a bare `border-b` inherits the text colour
+   * rather than Tailwind's gray-200. Scoped here, it applies to the sheet only. */
+  [data-page] *,
+  [data-page] *::before,
+  [data-page] *::after {
+    border-color: currentColor;
+  }
+
+  /* The app's pixel skin squares everything off and swaps in VT323/Bitcount.
+   * A résumé is a document: reset both inside the page. */
+  [data-page] h1, [data-page] h2, [data-page] h3, [data-page] h4,
+  [data-page] p, [data-page] ul, [data-page] ol, [data-page] li {
+    margin: 0;
+    padding: 0;
+    font-family: inherit;
+    letter-spacing: normal;
+    text-transform: none;
+  }
+  [data-page] h1, [data-page] h2, [data-page] h3, [data-page] h4 {
+    font-family: var(--rr-heading-font);
+  }
+  [data-page] a { color: inherit; text-decoration: none; }
+  [data-page] ul, [data-page] ol { list-style-position: outside; }
+
+  [data-page].rr-underline-links a { text-decoration: underline; text-underline-offset: 2px; }
+  [data-page].rr-hide-icons .ph { display: none; }
+
+  /* ---- rich text ---------------------------------------------------------- */
+  /* Hand-written rather than @tailwindcss/typography: `prose` is a large global
+   * component class, and in an app with this much theme override adding one is
+   * a liability for the ~30 lines it would save. */
+
+  [data-page] .rr-rich { line-height: inherit; }
+  [data-page] .rr-rich > *:first-child { margin-top: 0; }
+  [data-page] .rr-rich > *:last-child { margin-bottom: 0; }
+  [data-page] .rr-rich p { margin: 0 0 0.35em; }
+  [data-page] .rr-rich ul { list-style-type: disc; margin: 0 0 0.35em; padding-left: 1.1em; }
+  [data-page] .rr-rich ol { list-style-type: decimal; margin: 0 0 0.35em; padding-left: 1.2em; }
+  [data-page] .rr-rich li { margin: 0 0 0.15em; padding-left: 0.1em; }
+  [data-page] .rr-rich li::marker { color: var(--rr-primary); }
+  [data-page] .rr-rich strong, [data-page] .rr-rich b { font-weight: 600; }
+  [data-page] .rr-rich em, [data-page] .rr-rich i { font-style: italic; }
+  [data-page] .rr-rich u { text-decoration: underline; }
+  [data-page] .rr-rich s { text-decoration: line-through; }
+  [data-page] .rr-rich a { text-decoration: underline; text-underline-offset: 2px; }
+  [data-page] .rr-rich h3 { font-size: 1.05em; font-weight: 600; margin: 0.4em 0 0.2em; }
+
+  /* ---- click-to-edit ------------------------------------------------------ */
+  /* The document IS the editor, so editing affordances live on the paper. They
+   * are all suppressed in the print block at the bottom. */
+
+  [data-page] .rr-f {
+    outline: none;
+    border-radius: 2px;
+    /* An empty field still has to be clickable, so it keeps a minimum box. */
+    min-width: 1ch;
+    cursor: text;
+  }
+  [data-page] .rr-f:empty::before {
+    content: attr(data-ph);
+    opacity: 0.34;
+    font-style: italic;
+    pointer-events: none;
+  }
+  [data-page] .rr-f:hover { box-shadow: 0 0 0 2px rgb(0 0 0 / 0.06); }
+  [data-page] .rr-f:focus {
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--rr-primary) 35%, transparent);
+    background: color-mix(in srgb, var(--rr-primary) 5%, transparent);
+  }
+  [data-page][data-readonly='true'] .rr-f { cursor: default; }
+  [data-page][data-readonly='true'] .rr-f:hover { box-shadow: none; }
+
+  /* Hover controls for adding/moving/removing items. */
+  [data-page] .rr-tools {
+    position: absolute;
+    top: 0;
+    right: 0;
+    display: flex;
+    gap: 2px;
+    opacity: 0;
+    transition: opacity 0.12s;
+    z-index: 2;
+  }
+  [data-page] .rr-host { position: relative; }
+  [data-page] .rr-host:hover > .rr-tools,
+  [data-page] .rr-tools:focus-within { opacity: 1; }
+  [data-page] .rr-tool {
+    font: 600 10px/1 ui-sans-serif, system-ui, sans-serif;
+    padding: 3px 5px;
+    background: rgb(255 255 255 / 0.94);
+    color: rgb(20 17 15);
+    border: 1px solid rgb(0 0 0 / 0.18);
+    border-radius: 3px;
+    cursor: pointer;
+  }
+  [data-page] .rr-tool:hover { background: var(--rr-primary); color: rgb(255 255 255); border-color: transparent; }
+  [data-page] .rr-tool[disabled] { opacity: 0.3; cursor: default; }
+  [data-page] .rr-tool.danger:hover { background: #b3261e; }
+
+  [data-page] .rr-add {
+    font: 500 9pt/1 ui-sans-serif, system-ui, sans-serif;
+    margin-top: 4px;
+    padding: 3px 7px;
+    color: color-mix(in srgb, var(--rr-text) 55%, transparent);
+    background: transparent;
+    border: 1px dashed color-mix(in srgb, var(--rr-text) 30%, transparent);
+    border-radius: 3px;
+    cursor: pointer;
+  }
+  [data-page] .rr-add:hover { color: var(--rr-primary); border-color: var(--rr-primary); }
+
+  /* A section with no items still renders its heading so it can be filled in. */
+  [data-page] .rr-empty { opacity: 0.55; }
+
+  /* Hidden sections/items stay visible-but-dimmed in the editor — hiding them
+   * outright would leave no way to unhide from the sheet — and are dropped
+   * entirely at print time. */
+  [data-page] .rr-hidden { opacity: 0.32; }
+  [data-page] .rr-hidden::after {
+    content: 'hidden';
+    position: absolute;
+    top: 0;
+    left: -34px;
+    font: 600 8px/1 ui-sans-serif, system-ui, sans-serif;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    opacity: 0.7;
+  }
+
+  /* ---- the editor's view of the page ------------------------------------- */
+
+  .rr-canvas {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 16px;
+    padding: 12px 0 40px;
+  }
+  /* The scale wrapper is a SEPARATE element from [data-page] on purpose: a
+   * transform on the page box itself breaks pagination at print time. */
+  .rr-scale { transform-origin: top center; }
+  .rr-canvas [data-page] { box-shadow: 0 10px 34px rgb(0 0 0 / 0.45); }
+
+  .rr-overflow {
+    /* Marks a page whose content runs past the paper. Upstream just overflows
+     * silently, which is how people discover it in a PDF sent to a recruiter. */
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: var(--rr-page-height, 297mm);
+    border-top: 2px dashed #b3261e;
+    pointer-events: none;
+  }
+  .rr-overflow::after {
+    content: 'content past this line will not print';
+    position: absolute;
+    right: 0;
+    top: 2px;
+    font: 600 8pt/1 ui-sans-serif, system-ui, sans-serif;
+    color: #b3261e;
+  }
+
+  /* ---- print -------------------------------------------------------------- */
+
+  @media print {
+    /* Every ancestor has to get out of the way, or the app's padding, max-width
+     * and scroll containers reshape the page box. */
+    html, body, .app, .main, .content, .resume-page, .rr-canvas, .rr-scale {
+      margin: 0 !important;
+      padding: 0 !important;
+      width: auto !important;
+      max-width: none !important;
+      height: auto !important;
+      max-height: none !important;
+      overflow: visible !important;
+      display: block !important;
+      background: #fff !important;
+    }
+    .rr-scale { transform: none !important; }   /* scaling breaks pagination */
+
+    .sidebar, .topbar, .no-print, .voice-orb, .voice-orb-bubble,
+    .protocol-banner, .protocol-floats, .ember-glow, .rr-overflow, canvas {
+      display: none !important;
+    }
+
+    [data-page] {
+      box-shadow: none !important;
+      margin: 0 !important;
+      /* One [data-page] element = exactly one sheet of paper. */
+      break-after: page;
+      break-inside: avoid;
+    }
+    [data-page]:last-of-type { break-after: auto; }
+
+    /* No editing chrome on paper, and no placeholder text where a field was
+     * left blank — an empty slot must print as nothing, not as "Company". */
+    [data-page] .rr-tools, [data-page] .rr-add { display: none !important; }
+    [data-page] .rr-f:empty::before { content: none !important; }
+    [data-page] .rr-f:hover, [data-page] .rr-f:focus { box-shadow: none !important; background: none !important; }
+    [data-page] .rr-empty,
+    [data-page] .rr-hidden { display: none !important; }
+    /* Optional slots collapse when empty. Always-render-then-hide is what makes
+     * every field clickable on screen while printing clean — :has() is the only
+     * way to hide the wrapper rather than just its contents. */
+    [data-page] .rr-opt:has(> .rr-f:empty) { display: none !important; }
+  }
+}

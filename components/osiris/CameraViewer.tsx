@@ -11,6 +11,18 @@ interface CameraViewerProps {
   onLocate?: (lat: number, lng: number) => void;
 }
 
+/** Route an HLS url through the OSIRIS proxy — it re-serves the manifest and
+ *  every segment same-origin with CORS + browser headers, rescuing streams that
+ *  the browser can't load directly (no CORS header, Referer gate, or http-on-
+ *  https mixed content). Used only as a fallback after a direct attempt fails. */
+const proxifyHls = (u: string) => `/api/osiris/cctv/hls?url=${encodeURIComponent(u)}`;
+
+// Hard ceiling on the "DECRYPTING FEED…" overlay. Whatever goes wrong — a dead
+// HLS host that never answers, a snapshot whose first frame 404s — the viewer
+// must resolve to real video, a labelled still, or an honest error within this
+// window. It never sits on "decrypting" forever again.
+const LOAD_DEADLINE_MS = 11000;
+
 export default function CameraViewer({ camera, onClose, onLocate }: CameraViewerProps) {
   const [imageUrl, setImageUrl] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -55,6 +67,12 @@ export default function CameraViewer({ camera, onClose, onLocate }: CameraViewer
   useEffect(() => { setActiveMode(declaredType); }, [declaredType, camera]);
   const streamType = activeMode;
 
+  // HLS load ladder: attempt 0 plays the stream directly (fast for CORS-clean
+  // CDNs like skyvdn); attempt 1 replays it through the proxy above to rescue a
+  // CORS/Referer/mixed-content failure. Reset on every camera switch.
+  const [hlsAttempt, setHlsAttempt] = useState(0);
+  useEffect(() => { setHlsAttempt(0); }, [camera]);
+
   useEffect(() => {
     if (!camera) return;
     setLoading(true);
@@ -80,6 +98,15 @@ export default function CameraViewer({ camera, onClose, onLocate }: CameraViewer
 
     if (streamType === 'hls' && camera.stream_url) {
       const snapshot = camera.feed_url;
+      // Attempt 0 = direct; attempt 1 = through the CORS-rescuing proxy.
+      const hlsSource = hlsAttempt === 0 ? camera.stream_url : proxifyHls(camera.stream_url);
+      // Degrade to the snapshot if the camera has one, otherwise show the error.
+      const degrade = () => {
+        try { hlsRef.current?.destroy(); } catch { /* already gone */ }
+        hlsRef.current = null;
+        if (snapshot) { setActiveMode('jpg'); setError(false); }
+        else { setError(true); setLoading(false); }
+      };
 
       // THE FIX for "the feed is just a still image".
       //
@@ -112,18 +139,24 @@ export default function CameraViewer({ camera, onClose, onLocate }: CameraViewer
       // always sit at the live edge. Without this a stream that stalls once will
       // happily keep playing seconds-old video forever, which is the classic
       // "why is this not moving / why is it behind" complaint.
+      // Short manifest timeout: a dead host (e.g. Maryland's strmr* servers,
+      // which accept the TLS handshake then send nothing) should surface a fatal
+      // fast so we can try the proxy or degrade — not sit on "decrypting" for
+      // 12s+ per attempt.
       const hls = Hls.isSupported() ? new Hls({
         enableWorker: true,          // keep demuxing off the main thread
         lowLatencyMode: true,
         liveSyncDurationCount: 2,    // stay ~2 segments from live
         backBufferLength: 30,
-        manifestLoadingTimeOut: 12000,
-        fragLoadingTimeOut: 20000,
+        manifestLoadingTimeOut: 7000,
+        manifestLoadingMaxRetry: 1,
+        levelLoadingTimeOut: 7000,
+        fragLoadingTimeOut: 14000,
       }) : null;
 
       if (hls && videoRef.current) {
         hlsRef.current = hls;
-        hls.loadSource(camera.stream_url);
+        hls.loadSource(hlsSource);
         hls.attachMedia(videoRef.current);
         hls.on(Hls.Events.MANIFEST_PARSED, () => {
           setLoading(false);
@@ -133,32 +166,37 @@ export default function CameraViewer({ camera, onClose, onLocate }: CameraViewer
         // case where the very first play() lost the race with the media element.
         hls.on(Hls.Events.FRAG_BUFFERED, () => { void kickPlayback(); });
 
-        // Recover instead of giving up. Network and media errors on public DOT
-        // streams are routine; only a repeated fatal failure should demote us.
-        let fatals = 0;
+        // Failure ladder. A media error is usually recoverable in place. A fatal
+        // network error on the DIRECT attempt is most often CORS / hotlink /
+        // mixed-content — exactly what the proxy fixes — so retry once through
+        // it before giving up. A network error on the PROXY attempt means the
+        // origin is genuinely unreachable: degrade to the snapshot.
+        let mediaRecoveries = 0;
         hls.on(Hls.Events.ERROR, (_event, data) => {
           if (!data.fatal) return;
-          fatals += 1;
-          if (fatals <= 2) {
-            if (data.type === Hls.ErrorTypes.NETWORK_ERROR) hls.startLoad();
-            else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) hls.recoverMediaError();
+          if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRecoveries < 1) {
+            mediaRecoveries += 1;
+            hls.recoverMediaError();
             return;
           }
-          // Out of retries — degrade to the snapshot if the camera has one.
-          try { hls.destroy(); } catch { /* already gone */ }
-          hlsRef.current = null;
-          if (snapshot) { setActiveMode('jpg'); setError(false); }
-          else setError(true);
+          if (data.type === Hls.ErrorTypes.NETWORK_ERROR && hlsAttempt === 0) {
+            // Re-run the effect on the proxied source. The main-effect cleanup
+            // destroys this instance.
+            setHlsAttempt(1);
+            return;
+          }
+          degrade();
         });
       } else if (videoRef.current?.canPlayType('application/vnd.apple.mpegurl')) {
         // Safari / native HLS — same one-shot play() trap, same fix.
-        videoRef.current.src = camera.stream_url;
+        videoRef.current.src = hlsSource;
         videoRef.current.addEventListener('loadedmetadata', () => {
           setLoading(false);
           void kickPlayback();
         });
         videoRef.current.addEventListener('error', () => {
-          if (snapshot) { setActiveMode('jpg'); setError(false); } else setError(true);
+          if (hlsAttempt === 0) setHlsAttempt(1);
+          else degrade();
         });
       } else if (snapshot) {
         // No HLS support at all — snapshot rather than nothing.
@@ -210,7 +248,32 @@ export default function CameraViewer({ camera, onClose, onLocate }: CameraViewer
       setError(true);
       setLoading(false);
     }
-  }, [camera, streamType, externalOnly, retryCount]);
+  }, [camera, streamType, externalOnly, retryCount, hlsAttempt]);
+
+  // ── Loading watchdog ──────────────────────────────────────────────────────
+  //
+  // The single guarantee that "DECRYPTING FEED…" cannot persist. Any time the
+  // overlay is up, a deadline runs; if it fires while still loading, we force a
+  // resolution: HLS with a snapshot degrades to the snapshot, anything else with
+  // a snapshot switches to it, and a camera with nothing left to try shows the
+  // honest error. Re-armed whenever the stream mode or attempt changes, cleared
+  // the instant loading resolves.
+  useEffect(() => {
+    if (!camera || externalOnly || !loading) return;
+    const snapshot = camera.feed_url;
+    const t = setTimeout(() => {
+      if (streamType !== 'jpg' && snapshot) {
+        try { hlsRef.current?.destroy(); } catch { /* already gone */ }
+        hlsRef.current = null;
+        setActiveMode('jpg');
+        setError(false);
+      } else {
+        setError(true);
+        setLoading(false);
+      }
+    }, LOAD_DEADLINE_MS);
+    return () => clearTimeout(t);
+  }, [camera, externalOnly, loading, streamType, hlsAttempt]);
 
   // Unmount teardown. The effect above returns early on several paths (hls,
   // mjpeg, iframe), so it cannot carry the cleanup itself — camera SWITCHES are
@@ -248,6 +311,10 @@ export default function CameraViewer({ camera, onClose, onLocate }: CameraViewer
 
     let cancelled = false;
     let inFlight = false;
+    let failures = 0;       // consecutive fetch failures
+    let gotFrame = false;   // have we ever decoded a frame?
+    let iv: ReturnType<typeof setInterval> | undefined;
+    const stop = () => { cancelled = true; if (iv) clearInterval(iv); };
 
     const tick = () => {
       // Skip if the previous frame is still downloading — on a slow camera this
@@ -262,21 +329,30 @@ export default function CameraViewer({ camera, onClose, onLocate }: CameraViewer
       img.onload = () => {
         inFlight = false;
         if (cancelled) return;
+        failures = 0;
+        gotFrame = true;
         setImageUrl(url);   // decoded and ready — swap with no blank frame
         setLoading(false);
         setError(false);
       };
       img.onerror = () => {
         inFlight = false;
-        // A single dropped frame is not a dead camera; keep the last good one
-        // on screen and try again on the next tick.
+        if (cancelled) return;
+        failures += 1;
+        // Once a frame has shown, a dropped one is just noise — keep the last
+        // good frame and retry. But if the FIRST frames all fail the snapshot
+        // url is dead (404 / hotlink / offline): stop and surface the error,
+        // rather than leaving the "DECRYPTING FEED…" overlay up forever. This
+        // was the trap — a degraded HLS camera whose snapshot also failed sat on
+        // "decrypting" with nothing ever clearing `loading`.
+        if (!gotFrame && failures >= 3) { setError(true); setLoading(false); stop(); }
       };
       img.src = url;
     };
 
     tick();                                   // first frame immediately
-    const iv = setInterval(tick, cadenceRef.current);
-    return () => { cancelled = true; clearInterval(iv); };
+    iv = setInterval(tick, cadenceRef.current);
+    return () => { cancelled = true; if (iv) clearInterval(iv); };
   }, [camera, streamType]);
 
   if (!camera) return null;

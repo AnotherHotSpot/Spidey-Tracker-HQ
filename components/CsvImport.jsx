@@ -77,8 +77,18 @@ export default function CsvImport({ onDone, onClose }) {
     setBusy(true);
     try {
       const r = await api.post('/budget/transactions/bulk', { rows: built });
-      alert(`Imported ${r.imported} transactions.`);
+      // Rows the server refused have to be named. "Imported 47" when you handed
+      // it 50 reads as complete success.
+      const detail = r.skipped
+        ? `\n\n${r.skipped} row${r.skipped === 1 ? '' : 's'} skipped:\n` +
+          (r.skippedRows || []).map((s) => `  row ${s.row}: ${s.reason}`).join('\n')
+        : '';
+      alert(`Imported ${r.imported} transactions.${detail}`);
       onDone();
+    } catch (e) {
+      // Was a bare try/finally: a failed import spun the button back to idle
+      // and said nothing at all.
+      alert(`Import failed: ${e.message}`);
     } finally {
       setBusy(false);
     }

@@ -1,7 +1,7 @@
 import { db } from '@/backend/db';
 import { dateStr, addDays } from '@/backend/lib/dates';
 import { json, err, body } from '@/lib/http';
-import { hasLog, streak } from './_streak';
+import { hasLog, streak } from '@/backend/lib/habits';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';

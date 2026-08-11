@@ -1,28 +1,28 @@
 import type { CctvCamera } from './types';
 
 /**
- * OSIRIS — curated Hudson Valley river cameras (mid-Hudson, NY).
+ * OSIRIS — curated Hudson Valley, NY regional river cameras.
  *
- * Context: NYSDOT's 511NY already gives ~17 LIVE VIDEO (HLS) cameras across the
- * mid-Hudson corridor — the I-84/I-87 interchange, Walden, Stewart Airport and
- * the Thruway service areas. See ./newyork.ts; that is the real coverage for the
- * region. This file adds the handful of non-DOT river cams that actually resolve
- * to a usable feed, for waterfront views the highway network does not cover.
+ * Context: NYSDOT's 511NY already gives many LIVE VIDEO (HLS) cameras across the
+ * region — the I-84/I-87 interchange, Walden, Stewart Airport and the Thruway
+ * service areas. See ./newyork.ts; that is the real local coverage. This file
+ * adds the handful of non-DOT river cams that actually resolve to a usable feed,
+ * for waterfront views the highway network does not cover.
  *
  * WHAT DID NOT MAKE IT, and why — so nobody re-walks this:
  *   • Shattemuc Yacht Club (Ossining): page exposes no camera URL.
  *   • HDOnTap "Hudson River" (Sleepy Hollow): proprietary player, no extractable
  *     stream; hotlinking it would also be against their terms.
- *   • New Hamburg via worldcam, and meteoblue's mid-Hudson listings: aggregator
+ *   • New Hamburg via worldcam, and meteoblue's regional listing: aggregator
  *     directories serving only their own thumbnails, not the live feeds.
  *   • NYS Bridge Authority (Hudson River crossings): publishes no public cameras.
- *   • YouTube live search across the mid-Hudson / Beacon / Stewart Airport area
+ *   • YouTube live search across Beacon / Hudson Valley / Stewart Airport
  *     returned 20 live streams, NONE in the area — all NYC (GWB, Harbor,
  *     Times Square), NJ railcams, or other states entirely.
  *
  * TWO HONEST CAVEATS on what IS here:
  *   1. These are JPEG SNAPSHOTS, not video. The viewer re-polls them every 5s.
- *      For live motion video in the corridor, use the 511NY highway cameras.
+ *      For live motion video in the region, use the 511NY highway cameras.
  *   2. The feeds are plain HTTP on a bare IP, which is how the club itself
  *      publishes them on its public rivercam page. That means the endpoint can
  *      change without notice and the tiles would go dark; re-check the club page
@@ -46,7 +46,7 @@ const CAMS: RiverCam[] = [
   {
     id: 'pyc-north',
     name: 'Poughkeepsie Yacht Club — Hudson River, looking upriver (north)',
-    // Club is on the river at Staatsburg, north of Poughkeepsie.
+    // Club is on the river at Staatsburg, in the mid-Hudson Valley.
     lat: 41.8467, lng: -73.9422,
     url: 'http://96.57.87.254:90/live/1/jpeg.jpg',
     operator: 'Poughkeepsie Yacht Club',

@@ -6,6 +6,7 @@ import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { api } from '@/lib/api';
+import { addDays, parseYmd } from '@/lib/format';
 
 const CATEGORIES = ['personal', 'medical', 'academic', 'work'];
 
@@ -14,13 +15,13 @@ function splitDT(dt) {
   return [dt.slice(0, 10), dt.slice(11, 16)];
 }
 
-export default function EventForm({ event, date, onSaved, onClose, onDeleted }) {
+export default function EventForm({ event, date, time, onSaved, onClose, onDeleted }) {
   const [d0, t0] = splitDT(event?.datetime_start);
-  const [, t1] = splitDT(event?.datetime_end);
+  const [d1, t1] = splitDT(event?.datetime_end);
   const [f, setF] = useState({
     title: event?.title || '',
     date: d0 || date || '',
-    start: t0 || '',
+    start: t0 || time || '',
     end: t1 || '',
     location: event?.location || '',
     category: event?.category || 'personal',
@@ -32,15 +33,34 @@ export default function EventForm({ event, date, onSaved, onClose, onDeleted }) 
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
   const setV = (k) => (v) => setF({ ...f, [k]: v });
 
+  // How many days the stored end sits past the stored start. Editing used to
+  // rebuild datetime_end from the START date alone, so opening and saving an
+  // overnight or multi-day appointment silently dragged its end back.
+  const endDayOffset = d0 && d1 && d1 !== d0
+    ? Math.round((parseYmd(d1) - parseYmd(d0)) / 86400000)
+    : 0;
+  const overnight = Boolean(f.start && f.end && f.end <= f.start);
+
   async function save() {
     if (!f.title.trim()) return setErr('Title is required.');
     if (!f.date) return setErr('Date is required.');
     setSaving(true);
     setErr(null);
+    // No start time = a genuinely timeless appointment: send a DATE-ONLY
+    // datetime_start (the shape the agent's create_event already emits) so the
+    // occurrence gets start_time NULL and lands in the all-day row. Forcing
+    // '00:00' made every such appointment a midnight block, which the week
+    // grid then clamped to the top of the day.
+    const startDT = f.start ? `${f.date} ${f.start}` : f.date;
+    // An end earlier than the start means it runs past midnight; keep an
+    // existing multi-day span, otherwise roll one day.
+    const endDate = f.end
+      ? addDays(f.date, endDayOffset || (f.end <= f.start ? 1 : 0))
+      : null;
     const payload = {
       title: f.title,
-      datetime_start: `${f.date} ${f.start || '00:00'}`,
-      datetime_end: f.end ? `${f.date} ${f.end}` : null,
+      datetime_start: startDT,
+      datetime_end: f.end ? `${endDate} ${f.end}` : null,
       location: f.location,
       category: f.category,
       notes: f.notes,
@@ -58,8 +78,15 @@ export default function EventForm({ event, date, onSaved, onClose, onDeleted }) 
 
   async function remove() {
     if (!confirm(`Delete "${event.title}"?`)) return;
-    await api.del(`/events/${event.id}`);
-    onDeleted();
+    setSaving(true);
+    setErr(null);
+    try {
+      await api.del(`/events/${event.id}`);
+      onDeleted();
+    } catch (e) {
+      setErr(e.message);
+      setSaving(false);
+    }
   }
 
   return (
@@ -85,6 +112,16 @@ export default function EventForm({ event, date, onSaved, onClose, onDeleted }) 
           <Input type="time" value={f.end} onChange={set('end')} />
         </label>
       </div>
+
+      {!f.start && f.date && (
+        <p className="note">No start time — this is saved as an all-day appointment.</p>
+      )}
+      {endDayOffset > 0 && (
+        <p className="note">Ends {endDayOffset} day{endDayOffset === 1 ? '' : 's'} later — the span is kept when you save.</p>
+      )}
+      {!endDayOffset && overnight && (
+        <p className="note">Ends after midnight — the end is saved on the following day.</p>
+      )}
 
       <div className="field-row">
         <label className="field">

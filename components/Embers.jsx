@@ -2,8 +2,9 @@
 
 import { useEffect, useRef } from 'react';
 
-// Ambient ember particles drifting up from the bottom, drawn on a full-viewport
-// canvas behind the app. Respects prefers-reduced-motion (renders nothing).
+// Ambient particles drifting up from the bottom — web-red and electric-blue
+// motes (the Spidey take on the old embers), drawn on a full-viewport canvas
+// behind the app. Respects prefers-reduced-motion (renders nothing).
 export default function Embers() {
   const ref = useRef(null);
 
@@ -39,7 +40,9 @@ export default function Embers() {
         r: Math.random() * 1.8 + 0.7,
         vy: Math.random() * 0.5 + 0.22,
         vx: (Math.random() - 0.5) * 0.28,
-        hue: 14 + Math.random() * 26, // deep red -> orange
+        // two-hue swarm: mostly tracker-cyan (~195°), a few spidey red (~350°)
+        // — flipped for the Spidey Tracker skin, whose map glows icy.
+        hue: Math.random() < 0.3 ? 345 + Math.random() * 15 : 190 + Math.random() * 14,
         phase: Math.random() * Math.PI * 2,
         drift: Math.random() * 0.6 + 0.4,
       };

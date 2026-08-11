@@ -8,13 +8,18 @@ import {
   Flame, Tv, Radio, Mountain, Anchor, Megaphone
 } from 'lucide-react';
 
+type OsirisTheme = 'spidey' | 'core' | 'ghost';
+const THEME_ORDER: OsirisTheme[] = ['spidey', 'core', 'ghost'];
+const THEME_TINT: Record<OsirisTheme, string> = { spidey: '#ec5147', core: '#D4AF37', ghost: '#B388FF' };
+const nextTheme = (t: OsirisTheme): OsirisTheme => THEME_ORDER[(THEME_ORDER.indexOf(t) + 1) % THEME_ORDER.length];
+
 interface LayerPanelProps {
   data: any;
   activeLayers: any;
   setActiveLayers: React.Dispatch<React.SetStateAction<any>>;
   isMobile?: boolean;
-  theme?: 'core' | 'ghost';
-  setTheme?: (theme: 'core' | 'ghost') => void;
+  theme?: OsirisTheme;
+  setTheme?: (theme: OsirisTheme) => void;
   /** Server-side capabilities, e.g. { cloudflare: true }. Layers declaring a
    *  `requires` key stay hidden until the matching capability is present. */
   capabilities?: Record<string, boolean>;
@@ -40,7 +45,7 @@ interface LayerGroupDef {
 const LAYER_GROUPS: LayerGroupDef[] = [
   {
     label: 'SDK',
-    fullLabel: 'OSIRIS SDK',
+    fullLabel: 'SPIDEY SDK',
     icon: Network,
     layers: [
       { key: 'sdk_sea', label: 'Maritime Lines', dataKey: 'sdk_entities' },
@@ -169,7 +174,7 @@ function ToggleSwitch({ active, onClick }: { active: boolean; onClick: () => voi
   );
 }
 
-function LayerPanel({ data, activeLayers, setActiveLayers, isMobile, theme = 'core', setTheme, capabilities = {} }: LayerPanelProps) {
+function LayerPanel({ data, activeLayers, setActiveLayers, isMobile, theme = 'spidey', setTheme, capabilities = {} }: LayerPanelProps) {
   const [hoveredGroup, setHoveredGroup] = useState<string | null>(null);
 
   const toggle = (key: string) => setActiveLayers((prev: any) => ({ ...prev, [key]: !prev[key] }));
@@ -231,19 +236,19 @@ function LayerPanel({ data, activeLayers, setActiveLayers, isMobile, theme = 'co
           </div>
         ))}
 
-        {/* MOBILE GHOST TOGGLE */}
+        {/* MOBILE THEME CYCLE */}
         {setTheme && (
           <div className="flex items-center justify-between mt-2 pt-3 border-t border-white/[0.06] px-1">
-            <span className="text-[9px] font-mono tracking-[0.2em] text-white/25 uppercase">Ghost Protocol</span>
+            <span className="text-[9px] font-mono tracking-[0.2em] text-white/25 uppercase">Theme · {theme}</span>
             <button
-              onClick={() => setTheme(theme === 'core' ? 'ghost' : 'core')}
+              onClick={() => setTheme(nextTheme(theme))}
               className="w-8 h-8 rounded-full flex items-center justify-center transition-all"
               style={{
-                background: theme === 'ghost' ? 'rgba(179, 136, 255, 0.15)' : 'transparent',
-                boxShadow: theme === 'ghost' ? '0 0 12px rgba(179, 136, 255, 0.3)' : 'none',
+                background: `${THEME_TINT[theme]}26`,
+                boxShadow: `0 0 12px ${THEME_TINT[theme]}4d`,
               }}
             >
-              <Ghost className="w-4 h-4" style={{ color: theme === 'ghost' ? '#B388FF' : 'rgba(255,255,255,0.25)' }} />
+              <Ghost className="w-4 h-4" style={{ color: THEME_TINT[theme] }} />
             </button>
           </div>
         )}
@@ -354,23 +359,23 @@ function LayerPanel({ data, activeLayers, setActiveLayers, isMobile, theme = 'co
       {/* Subtle separator */}
       <div className="w-5 h-px bg-white/[0.06] my-2" />
 
-      {/* Ghost Protocol Toggle */}
+      {/* Theme cycle: spidey → core → ghost */}
       {setTheme && (
         <button
-          onClick={() => setTheme(theme === 'core' ? 'ghost' : 'core')}
+          onClick={() => setTheme(nextTheme(theme))}
           className="w-10 h-10 flex items-center justify-center rounded-lg transition-all duration-500 cursor-pointer"
           style={{
-            background: theme === 'ghost' ? 'rgba(179, 136, 255, 0.1)' : 'transparent',
+            background: `${THEME_TINT[theme]}1a`,
           }}
-          title="Ghost Protocol"
+          title={`Theme: ${theme.toUpperCase()} — click to cycle`}
         >
           <Ghost
             className="transition-all duration-500"
             style={{
               width: 15,
               height: 15,
-              color: theme === 'ghost' ? '#B388FF' : 'rgba(255,255,255,0.15)',
-              filter: theme === 'ghost' ? 'drop-shadow(0 0 6px rgba(179, 136, 255, 0.5))' : 'none',
+              color: THEME_TINT[theme],
+              filter: `drop-shadow(0 0 6px ${THEME_TINT[theme]}80)`,
             }}
           />
         </button>

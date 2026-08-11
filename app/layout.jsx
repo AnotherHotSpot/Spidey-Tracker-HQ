@@ -8,26 +8,40 @@
 // globals.css pulls in legacy.css itself, into the `legacy` cascade layer —
 // see the layer note there. Importing legacy.css here instead would land it
 // UNLAYERED, which outranks every Tailwind utility.
+// Spidey Tracker pixel fonts, bundled locally (offline-first — no Google Fonts
+// CDN). Bitcount Prop Single is the dotted headline face spideytracker.com
+// uses for its wordmark; VT323 stands in for its commercial PF Videotext Pro
+// body face (same videotext/teletext pixel genre, OFL licensed).
+import '@fontsource/bitcount-prop-single/400.css';
+import '@fontsource/bitcount-prop-single/600.css';
+import '@fontsource/bitcount-prop-single/800.css';
+import '@fontsource/vt323/400.css';
 import './globals.css';
 
-// The HQ flame, mirrored from the old index.html favicon and Layout's FlameLogo.
+// The HQ spider favicon, built from the shared mark (components/spiderMark.jsx)
+// so it can never drift from the sidebar logo again.
+import { SPIDER_MARK } from '@/components/spiderMark';
+
 const FAVICON =
   "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'>" +
   "<defs><linearGradient id='g' x1='0' y1='0' x2='0' y2='1'>" +
-  "<stop offset='0' stop-color='%23ffbf47'/><stop offset='.45' stop-color='%23ff6a3a'/>" +
-  "<stop offset='1' stop-color='%23e2401f'/></linearGradient></defs>" +
-  "<path fill='url(%23g)' d='M16 1.5c.9 5.6-1.8 8.6-4.6 11.7C8.9 16 7 18.6 7 22a9 9 0 0 0 18 0c0-3.4-1.9-6-4.4-8.8C17.8 10 15.1 7 16 1.5z'/>" +
-  "<path fill='%23ffe9b8' d='M16 13.5c.6 3-.9 4.6-2.4 6.2-1.2 1.3-2.1 2.6-2.1 4.3a4.5 4.5 0 0 0 9 0c0-1.7-.9-3-2.1-4.3-1.5-1.6-3-3.2-2.4-6.2z'/></svg>";
+  "<stop offset='0' stop-color='%23ff4655'/>" +
+  "<stop offset='1' stop-color='%23e11f2f'/></linearGradient></defs>" +
+  "<g fill='url(%23g)'>" +
+  SPIDER_MARK.legs.map((d) => `<path d='${d}'/>`).join('') +
+  `<circle cx='${SPIDER_MARK.head.cx}' cy='${SPIDER_MARK.head.cy}' r='${SPIDER_MARK.head.r}'/>` +
+  `<ellipse cx='${SPIDER_MARK.thorax.cx}' cy='${SPIDER_MARK.thorax.cy}' rx='${SPIDER_MARK.thorax.rx}' ry='${SPIDER_MARK.thorax.ry}'/>` +
+  `<path d='${SPIDER_MARK.abdomen}'/></g></svg>`;
 
 export const metadata = {
-  title: 'HQ — Life Manager',
+  title: 'HQ V1 — Life Manager',
   manifest: '/manifest.webmanifest',
   icons: { icon: FAVICON, apple: '/icon-256.png' },
   appleWebApp: { capable: true, statusBarStyle: 'black-translucent' },
 };
 
 export const viewport = {
-  themeColor: '#140806',
+  themeColor: '#041028',
   width: 'device-width',
   initialScale: 1,
   viewportFit: 'cover',

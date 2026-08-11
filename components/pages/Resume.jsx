@@ -10,65 +10,52 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { api } from '@/lib/api';
 import Modal from '@/components/Modal';
 import { useProtocols } from '@/components/os/useProtocols';
+import { DocProvider, useDoc } from '@/components/resume/DocContext';
+import { ResumeDocument } from '@/components/resume/templates';
+import { TEMPLATE_LIST, FONT_NAMES, ACCENTS, LEVEL_TYPES, PAGE_FORMATS, SECTION_LABELS } from '@/components/resume/design';
+import { SECTION_KEYS, uid } from '@/lib/resume/schema';
+import '@/components/resume/fonts';
+import '@/components/resume/sheet.css';
 import './resume.css';
 
-// Résumé editor — multiple versions (a master plus job-tailored variants you
-// duplicate and tweak), edited on the left with a live printable preview on the
-// right. "Print / Save as PDF" prints ONLY the preview (see resume.css @media
-// print), so there's no export dependency: the browser makes the PDF.
+// The Résumé tab — a port of Reactive Resume (github.com/AmruthPillai/Reactive-Resume,
+// MIT) onto HQ's stack.
 //
-// Saving: structural changes (add/delete/reorder) POST immediately and the
-// response replaces state; text fields save on BLUR. Every mutation returns the
-// full document, so state can never drift from the server.
+// THE DOCUMENT IS THE EDITOR. The sheet on screen is a real mm-sized page and
+// every piece of text on it is click-to-edit in place; there is no form panel.
+// That works across all templates because fields bind by document PATH — see
+// components/resume/fields.jsx.
+//
+// What lives where:
+//   lib/resume/schema.js      the v5 ResumeData shape (round-trips with rxresu.me)
+//   lib/resume/paths.js       the five ops every write goes through
+//   components/resume/kit.jsx the shared Section/item renderers
+//   components/resume/templates/  the five ported looks
+//
+// Pagination is MANUAL, like upstream: sections are assigned to pages in the
+// Layout panel. Page.jsx warns when a page overflows, which upstream doesn't.
 //
 // While the Content Protocol is active the API masks reads and refuses writes
-// (a form full of masked values must never be saved over the real thing), so the
-// page goes read-only and says why.
+// (409 from proxy.js), so the page goes read-only and says why.
 //
 // NOTE: naming uses an in-app <Modal>, never window.prompt() — prompt() THROWS
-// ("prompt() is not supported") in Electron and in embedded webviews, which made
-// every New/Duplicate/Rename button silently do nothing. Don't reintroduce it.
-
-const lines = (arr) => (arr || []).join('\n');
-const toBullets = (text) => text.split('\n').map((s) => s.trim()).filter(Boolean);
-const dateRange = (e) => [e.start_date, e.current ? 'Present' : e.end_date].filter(Boolean).join(' – ');
+// in Electron and in embedded webviews, which made every New/Duplicate/Rename
+// button silently do nothing. Don't reintroduce it.
 
 export default function Resume() {
   const [list, setList] = useState([]);
   const [id, setId] = useState(null);
-  const [doc, setDoc] = useState(null);
+  const [resume, setResume] = useState(null);
   const [err, setErr] = useState(null);
-  const [saving, setSaving] = useState(false);
-  const [dialog, setDialog] = useState(null);   // { kind: 'new'|'duplicate'|'rename' }
+  const [dialog, setDialog] = useState(null);
   const [importing, setImporting] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [dragging, setDragging] = useState(false);
+  const [panel, setPanel] = useState(null);       // 'design' | 'layout' | null
   const { protocols } = useProtocols();
   const masked = !!protocols?.content?.active;
+  const dragDepth = useRef(0);
   const idRef = useRef(null);
-  const sectionRef = useRef(null);
-  const headRef = useRef(null);
-
-  // The action bar and the preview are sticky, and what they must clear is the
-  // app's own sticky topbar (plus the Content banner when it's up). Measuring
-  // those beats hard-coding: the topbar height depends on its controls, and the
-  // action bar wraps to two rows on a narrow window. Both feed CSS vars that
-  // resume.css positions against, so the bar can never overlap or leave a gap.
-  useEffect(() => {
-    const el = sectionRef.current;
-    if (!el) return;
-    const topbar = document.querySelector('.topbar');
-    const measure = () => {
-      const banner = document.querySelector('.protocol-banner')?.getBoundingClientRect().height || 0;
-      const top = topbar?.getBoundingClientRect().height || 0;
-      el.style.setProperty('--stick-top', `${Math.round(banner + top)}px`);
-      el.style.setProperty('--rbar-h', `${Math.round(headRef.current?.getBoundingClientRect().height || 0)}px`);
-    };
-    measure();
-    const ro = new ResizeObserver(measure);
-    if (topbar) ro.observe(topbar);
-    if (headRef.current) ro.observe(headRef.current);
-    window.addEventListener('resize', measure);
-    return () => { ro.disconnect(); window.removeEventListener('resize', measure); };
-  }, [doc, masked]);
 
   const loadList = useCallback(async () => {
     const rows = await api.get('/resume');
@@ -76,63 +63,90 @@ export default function Resume() {
     return rows;
   }, []);
 
-  // Initial load: pick the master (or the first), else offer to create one.
   useEffect(() => {
     loadList().then((rows) => {
-      if (!rows.length) { setDoc(null); setId(null); return; }
-      const pick = rows.find((r) => r.is_master) || rows[0];
-      setId(pick.id);
+      if (!rows.length) { setResume(null); setId(null); return; }
+      setId((rows.find((r) => r.is_master) || rows[0]).id);
     }).catch((e) => setErr(e.message));
   }, [loadList]);
 
   // `masked` is a dep on purpose: flipping the Content Protocol changes what the
-  // server returns, so the document must be re-fetched to actually show (or stop
-  // showing) the mask. ProtocolBar also reloads globally on a toggle; this keeps
-  // the page correct on its own.
+  // server returns, so the document must be re-fetched to start (or stop)
+  // showing stand-in data.
   useEffect(() => {
     if (!id) return;
     idRef.current = id;
-    api.get(`/resume/${id}`).then(setDoc).catch((e) => setErr(e.message));
+    api.get(`/resume/${id}`).then(setResume).catch((e) => setErr(e.message));
   }, [id, masked]);
 
-  // Every mutation returns the whole document — swap it in wholesale.
-  async function mutate(fn) {
-    if (masked) return;
-    setSaving(true); setErr(null);
-    try { setDoc(await fn()); }
-    catch (e) { setErr(e.message); if (idRef.current) api.get(`/resume/${idRef.current}`).then(setDoc).catch(() => {}); }
-    finally { setSaving(false); }
-  }
+  // Live-refresh when something else edits this résumé — which for HQ means Spidey
+  // acting on a voice command. Without this an "add my new job" lands in the
+  // database and the sheet keeps showing the old document until you switch
+  // versions. Same pattern as Calendar.jsx.
+  useEffect(() => {
+    if (!id) return undefined;
+    let socket;
+    let closed = false;
+    let retry;
+    let pending = false;   // an event arrived while a field was being edited
 
-  const saveContact = (patch) => mutate(() => api.put(`/resume/${id}`, patch));
-  const saveSection = (sid, patch) => mutate(() => api.put(`/resume/sections/${sid}`, patch));
-  const saveEntry = (eid, patch) => mutate(() => api.put(`/resume/entries/${eid}`, patch));
+    const editing = () => !!document.activeElement?.classList?.contains('rr-f');
+    const refresh = () => {
+      pending = false;
+      api.get(`/resume/${idRef.current}`).then(setResume).catch(() => {});
+    };
+    // Never yank the document out from under an in-progress edit — the refetch
+    // replaces the node the caret is sitting in. But DON'T just drop the update:
+    // deferring it to the next focusout is what stops a voice edit made while
+    // you were typing from staying invisible until you switch versions.
+    const onFocusOut = () => { if (pending && !editing()) setTimeout(() => { if (!editing()) refresh(); }, 0); };
+    document.addEventListener('focusout', onFocusOut);
 
-  // One handler for all three naming flows — the Modal supplies the label.
+    const connect = () => {
+      if (closed) return;
+      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      socket = new WebSocket(`${proto}//${window.location.host}/api/os/ws`);
+      socket.onmessage = (ev) => {
+        let msg;
+        try { msg = JSON.parse(ev.data); } catch { return; }
+        if (msg?.type !== 'os.event' || msg.source !== 'resume') return;
+        if (editing()) { pending = true; return; }
+        refresh();
+      };
+      socket.onclose = () => { if (!closed) retry = setTimeout(connect, 2000); };
+    };
+    connect();
+    return () => {
+      closed = true;
+      clearTimeout(retry);
+      document.removeEventListener('focusout', onFocusOut);
+      socket?.close();
+    };
+  }, [id]);
+
   async function submitDialog(label) {
     const name = label.trim();
     if (!name) return;
-    const kind = dialog.kind;
+    const { kind } = dialog;
     setDialog(null); setErr(null);
     try {
       if (kind === 'new') {
         const d = await api.post('/resume', { label: name });
-        await loadList(); setId(d.id); setDoc(d);
+        await loadList(); setId(d.id); setResume(d);
       } else if (kind === 'duplicate') {
         const d = await api.post(`/resume/${id}/duplicate`, { label: name });
-        await loadList(); setId(d.id); setDoc(d);
+        await loadList(); setId(d.id); setResume(d);
       } else if (kind === 'rename') {
-        await saveContact({ label: name });
+        setResume(await api.put(`/resume/${id}`, { label: name }));
         await loadList();
       }
     } catch (e) { setErr(e.message); }
   }
 
-  // Import an existing résumé (file or pasted text) → a new version.
   async function runImport({ file, text, label }) {
     setImporting(true); setErr(null);
     try {
-      let body = { label };
+      const body = { label };
       if (file) {
         if (/\.json$/i.test(file.name)) body.json = JSON.parse(await file.text());
         else if (/\.(txt|md|markdown)$/i.test(file.name)) body.text = await file.text();
@@ -141,75 +155,101 @@ export default function Resume() {
           // the way btoa(String.fromCharCode(...bytes)) does on real files.
           const dataUrl = await new Promise((res, rej) => {
             const r = new FileReader();
-            r.onload = () => res(r.result); r.onerror = () => rej(new Error('Could not read that file.'));
+            r.onload = () => res(r.result);
+            r.onerror = () => rej(new Error('Could not read that file.'));
             r.readAsDataURL(file);
           });
           body.filename = file.name;
           body.data = String(dataUrl).split(',')[1];
         }
-      } else {
-        body.text = text;
-      }
+      } else body.text = text;
+
       const out = await api.post('/resume/import', body);
       await loadList();
-      setId(out.resume.id); setDoc(out.resume);
+      setId(out.resume.id); setResume(out.resume);
       setImporting(false);
       if (out.warning) setErr(out.warning);
       return out;
     } catch (e) {
-      setImporting(false);
-      setErr(e.message);
-      throw e;
+      setImporting(false); setErr(e.message); throw e;
     }
   }
 
+  const importFile = (file) => {
+    if (!file || masked) return;
+    runImport({ file, label: file.name.replace(/\.[^.]+$/, '') }).catch(() => {});
+  };
+  const dragProps = {
+    onDragEnter: (e) => {
+      if (![...e.dataTransfer.types].includes('Files')) return;
+      e.preventDefault(); dragDepth.current += 1; setDragging(true);
+    },
+    onDragOver: (e) => { if ([...e.dataTransfer.types].includes('Files')) e.preventDefault(); },
+    onDragLeave: () => { dragDepth.current = Math.max(0, dragDepth.current - 1); if (!dragDepth.current) setDragging(false); },
+    onDrop: (e) => { e.preventDefault(); dragDepth.current = 0; setDragging(false); importFile(e.dataTransfer.files?.[0]); },
+  };
+
   async function remove() {
-    if (!confirm(`Delete “${doc.label}”? This cannot be undone.`)) return;
+    setMenuOpen(false);
+    if (!confirm(`Delete “${resume.label}”? This cannot be undone.`)) return;
     await api.del(`/resume/${id}`);
     const rows = await loadList();
-    const next = rows[0];
-    setId(next?.id ?? null);
-    setDoc(next ? await api.get(`/resume/${next.id}`) : null);
+    setId(rows[0]?.id ?? null);
+    setResume(rows[0] ? await api.get(`/resume/${rows[0].id}`) : null);
   }
   async function makeMaster() {
-    setDoc(await api.post(`/resume/${id}/master`, {}));
+    setMenuOpen(false);
+    setResume(await api.post(`/resume/${id}/master`, {}));
     await loadList();
   }
 
-  // Reorder by sending the whole new order (drag-and-drop can reuse this).
-  const moveSection = (idx, dir) => {
-    const ids = doc.sections.map((s) => s.id);
-    const j = idx + dir;
-    if (j < 0 || j >= ids.length) return;
-    [ids[idx], ids[j]] = [ids[j], ids[idx]];
-    mutate(() => api.post(`/resume/${id}/sections/reorder`, { ids }));
-  };
-  const moveEntry = (sec, idx, dir) => {
-    const ids = sec.entries.map((e) => e.id);
-    const j = idx + dir;
-    if (j < 0 || j >= ids.length) return;
-    [ids[idx], ids[j]] = [ids[j], ids[idx]];
-    mutate(() => api.post(`/resume/sections/${sec.id}/entries/reorder`, { ids }));
-  };
+  /** Export the v5 document itself — the file rxresu.me can open. */
+  function exportJson() {
+    setMenuOpen(false);
+    const blob = new Blob([JSON.stringify(resume.data, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `${(resume.label || 'resume').replace(/[^\w\- ]+/g, '')}.json`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+  }
 
-  if (err && !doc) return <section><h1 className="page-title">Resume</h1><Card className="text-muted-foreground">{err}</Card></section>;
+  /** Print. The Electron bridge suppresses Chromium's URL/date header, which
+   *  window.print() cannot; the browser fallback is still correct, just uglier. */
+  async function print() {
+    const label = (resume?.label || 'resume').replace(/[^\w\- ]+/g, '');
+    if (window.hqDesktop?.savePdf) {
+      try {
+        const out = await window.hqDesktop.savePdf({ name: `${label}.pdf`, format: resume.data.metadata.page.format });
+        if (out?.error) setErr(out.error);
+        return;
+      } catch { /* fall through to the browser path */ }
+    }
+    window.print();
+  }
 
-  if (!doc) {
+  if (err && !resume) {
+    return <section><h1 className="page-title">Resume</h1><Card className="text-muted-foreground">{err}</Card></section>;
+  }
+
+  if (!resume) {
     return (
-      <section>
+      <section {...dragProps}>
         <div className="page-head"><h1 className="page-title">Resume</h1></div>
         <Card className="text-muted-foreground">
-          <p style={{ marginTop: 0 }}>
-            No résumé yet. <strong>Upload the one you already have</strong> (PDF, DOCX, TXT or MD) and Jarvis
-            will lay it out into sections you can edit — or start from a blank one. The first becomes your
-            master; duplicate it per application.
+          <Dropzone busy={importing} onFile={importFile} />
+          <p style={{ margin: '14px 0 10px' }}>
+            <strong>Drop the résumé you already have</strong> (PDF, DOCX, TXT, MD, or a JSON export
+            from Reactive Resume) and Spidey lays it out into an editable document — or start blank.
+            The first becomes your master; duplicate it per application.
           </p>
           <div className="form-actions" style={{ gap: 8 }}>
-            <Button onClick={() => setDialog({ kind: 'import' })}>Upload my résumé</Button>
+            <Button onClick={() => setDialog({ kind: 'import' })}>Upload / paste text</Button>
             <Button variant="secondary" onClick={() => setDialog({ kind: 'new' })}>Start blank</Button>
           </div>
           {err && <p style={{ color: 'var(--warn)', marginBottom: 0 }}>{err}</p>}
         </Card>
+        {dragging && <div className="resume-dropveil no-print">Drop to import</div>}
         {dialog?.kind === 'new' && (
           <NameDialog title="New résumé" label="Version name" initial="Master"
             onClose={() => setDialog(null)} onSubmit={submitDialog} />
@@ -221,31 +261,11 @@ export default function Resume() {
     );
   }
 
-  const dialogs = (
-    <>
-      {dialog?.kind === 'new' && (
-        <NameDialog title="New résumé" label="Version name" initial="Master"
-          onClose={() => setDialog(null)} onSubmit={submitDialog} />
-      )}
-      {dialog?.kind === 'duplicate' && (
-        <NameDialog title="Duplicate résumé" label="Name for the copy" initial={`${doc.label} (copy)`}
-          hint="A copy is independent — tailor it for one application without touching the original."
-          onClose={() => setDialog(null)} onSubmit={submitDialog} />
-      )}
-      {dialog?.kind === 'rename' && (
-        <NameDialog title="Rename résumé" label="Version name" initial={doc.label}
-          onClose={() => setDialog(null)} onSubmit={submitDialog} />
-      )}
-      {dialog?.kind === 'import' && (
-        <ImportDialog busy={importing} onClose={() => setDialog(null)} onImport={runImport} />
-      )}
-    </>
-  );
-
   return (
-    <section className="resume-page" ref={sectionRef}>
-      {dialogs}
-      <div className="page-head no-print" ref={headRef}>
+    <section className="resume-page" {...dragProps}>
+      {dragging && <div className="resume-dropveil no-print">Drop to import as a new version</div>}
+
+      <div className="page-head no-print">
         <h1 className="page-title">Resume</h1>
         <Select value={String(id)} onValueChange={(v) => setId(Number(v))}>
           <SelectTrigger className="w-auto"><SelectValue /></SelectTrigger>
@@ -254,15 +274,27 @@ export default function Resume() {
           </SelectContent>
         </Select>
         <div className="resume-actions">
-          <Button variant="secondary" onClick={() => setDialog({ kind: 'import' })} title="Import a PDF/DOCX/TXT résumé as a new version">Upload</Button>
-          <Button variant="secondary" onClick={() => setDialog({ kind: 'new' })}>New</Button>
+          <Button variant={panel === 'design' ? 'default' : 'secondary'} onClick={() => setPanel(panel === 'design' ? null : 'design')}>Design</Button>
+          <Button variant={panel === 'layout' ? 'default' : 'secondary'} onClick={() => setPanel(panel === 'layout' ? null : 'layout')}>Layout</Button>
+          <Button variant="secondary" onClick={() => setDialog({ kind: 'import' })} title="Import a PDF/DOCX/TXT/JSON résumé as a new version (or drop the file anywhere)">Upload</Button>
           <Button variant="secondary" onClick={() => setDialog({ kind: 'duplicate' })}>Duplicate</Button>
-          <Button variant="secondary" onClick={() => setDialog({ kind: 'rename' })}>Rename</Button>
-          {!doc.is_master && <Button variant="secondary" onClick={makeMaster} title="Jarvis edits the master by default">Set master</Button>}
-          <Button variant="secondary" onClick={remove}>Delete</Button>
-          <Button onClick={() => window.print()}>Print / Save as PDF</Button>
+          <div className="resume-more">
+            <Button variant="secondary" onClick={() => setMenuOpen((v) => !v)} title="More actions">⋯</Button>
+            {menuOpen && (
+              <>
+                <div className="resume-menu-veil" onClick={() => setMenuOpen(false)} />
+                <div className="resume-menu">
+                  <button onClick={() => { setMenuOpen(false); setDialog({ kind: 'new' }); }}>New blank résumé</button>
+                  <button onClick={() => { setMenuOpen(false); setDialog({ kind: 'rename' }); }}>Rename</button>
+                  {!resume.is_master && <button onClick={makeMaster}>Set as master</button>}
+                  <button onClick={exportJson}>Export JSON</button>
+                  <button className="danger" onClick={remove}>Delete</button>
+                </div>
+              </>
+            )}
+          </div>
+          <Button onClick={print}>Save as PDF</Button>
         </div>
-        {saving && <Badge variant="muted">saving…</Badge>}
         {err && <Badge>{err}</Badge>}
       </div>
 
@@ -273,125 +305,289 @@ export default function Resume() {
         </Card>
       )}
 
-      <div className="resume-split">
-        {/* ---------------- editor ---------------- */}
-        <div className="resume-editor no-print">
-          <Card>
-            <h2 className="resume-h2">Header</h2>
-            <div className="resume-grid">
-              <Field label="Full name" value={doc.full_name} disabled={masked} onSave={(v) => saveContact({ full_name: v })} />
-              <Field label="Headline" value={doc.headline} disabled={masked} onSave={(v) => saveContact({ headline: v })} placeholder="CS student · security research" />
-              <Field label="Email" value={doc.email} disabled={masked} onSave={(v) => saveContact({ email: v })} />
-              <Field label="Phone" value={doc.phone} disabled={masked} onSave={(v) => saveContact({ phone: v })} />
-              <Field label="Location" value={doc.location} disabled={masked} onSave={(v) => saveContact({ location: v })} />
-            </div>
-            <LinksEditor links={doc.links} disabled={masked} onSave={(links) => saveContact({ links })} />
-          </Card>
-
-          {doc.sections.map((s, i) => (
-            <Card key={s.id}>
-              <div className="resume-sec-head">
-                <input
-                  className="resume-sec-title" defaultValue={s.title} disabled={masked}
-                  onBlur={(e) => e.target.value !== s.title && saveSection(s.id, { title: e.target.value })}
-                />
-                <div className="resume-sec-btns">
-                  <button className="ibtn" disabled={masked || i === 0} onClick={() => moveSection(i, -1)} title="Move up">↑</button>
-                  <button className="ibtn" disabled={masked || i === doc.sections.length - 1} onClick={() => moveSection(i, 1)} title="Move down">↓</button>
-                  <button className="ibtn danger" disabled={masked}
-                    onClick={() => confirm(`Delete the “${s.title}” section and everything in it?`) && mutate(() => api.del(`/resume/sections/${s.id}`))}
-                    title="Delete section">✕</button>
-                </div>
-              </div>
-
-              {s.kind === 'text' ? (
-                <textarea
-                  className="resume-body" rows={4} defaultValue={s.body || ''} disabled={masked}
-                  placeholder="A few lines about who you are and what you're after."
-                  onBlur={(e) => e.target.value !== (s.body || '') && saveSection(s.id, { body: e.target.value })}
-                />
-              ) : (
-                <>
-                  {s.entries.map((e, j) => (
-                    <EntryEditor
-                      key={e.id} entry={e} disabled={masked}
-                      first={j === 0} last={j === s.entries.length - 1}
-                      onMove={(d) => moveEntry(s, j, d)}
-                      onSave={(patch) => saveEntry(e.id, patch)}
-                      onDelete={() => confirm('Delete this entry?') && mutate(() => api.del(`/resume/entries/${e.id}`))}
-                    />
-                  ))}
-                  <Button variant="secondary" disabled={masked}
-                    onClick={() => mutate(() => api.post(`/resume/sections/${s.id}/entries`, { title: 'New entry' }))}>
-                    + Add to {s.title}
-                  </Button>
-                </>
-              )}
-            </Card>
-          ))}
-
-          <div className="resume-add-sec">
-            <Button variant="secondary" disabled={masked} onClick={() => {
-              const title = prompt('Section title (e.g. Awards, Certifications)');
-              if (title?.trim()) mutate(() => api.post(`/resume/${id}/sections`, { title: title.trim(), kind: 'entries' }));
-            }}>+ Section (list)</Button>
-            <Button variant="secondary" disabled={masked} onClick={() => {
-              const title = prompt('Section title (e.g. Summary, Objective)');
-              if (title?.trim()) mutate(() => api.post(`/resume/${id}/sections`, { title: title.trim(), kind: 'text' }));
-            }}>+ Section (prose)</Button>
-          </div>
+      <DocProvider resume={resume} onResume={setResume} readOnly={masked}>
+        <Warnings warnings={resume.warnings} />
+        {panel === 'design' && <DesignPanel />}
+        {panel === 'layout' && <LayoutPanel />}
+        <SavingBadge />
+        <div className="rr-canvas">
+          <ResumeDocument />
         </div>
+      </DocProvider>
 
-        {/* ---------------- preview (the only thing that prints) ---------------- */}
-        <div className="resume-preview-wrap">
-          <article className="resume-preview" id="resume-print">
-            <header className="rp-head">
-              <h1>{doc.full_name || 'Your Name'}</h1>
-              {doc.headline && <div className="rp-headline">{doc.headline}</div>}
-              <div className="rp-contact">
-                {[doc.email, doc.phone, doc.location].filter(Boolean).join(' · ')}
-                {doc.links?.length > 0 && (
-                  <> {[doc.email, doc.phone, doc.location].some(Boolean) && ' · '}
-                    {doc.links.map((l, i) => (
-                      <span key={i}>{i > 0 && ' · '}<a href={l.url}>{l.label || l.url}</a></span>
-                    ))}
-                  </>
-                )}
-              </div>
-            </header>
+      {dialog?.kind === 'new' && (
+        <NameDialog title="New résumé" label="Version name" initial="Master"
+          onClose={() => setDialog(null)} onSubmit={submitDialog} />
+      )}
+      {dialog?.kind === 'duplicate' && (
+        <NameDialog title="Duplicate résumé" label="Name for the copy" initial={`${resume.label} (copy)`}
+          hint="A copy is independent — tailor it for one application without touching the original."
+          onClose={() => setDialog(null)} onSubmit={submitDialog} />
+      )}
+      {dialog?.kind === 'rename' && (
+        <NameDialog title="Rename résumé" label="Version name" initial={resume.label}
+          onClose={() => setDialog(null)} onSubmit={submitDialog} />
+      )}
+      {dialog?.kind === 'import' && (
+        <ImportDialog busy={importing} onClose={() => setDialog(null)} onImport={runImport} />
+      )}
+    </section>
+  );
+}
 
-            {doc.sections.map((s) => {
-              const empty = s.kind === 'text' ? !s.body?.trim() : s.entries.length === 0;
-              if (empty) return null; // don't print empty sections
-              return (
-                <section className="rp-sec" key={s.id}>
-                  <h2>{s.title}</h2>
-                  {s.kind === 'text' ? (
-                    <p className="rp-body">{s.body}</p>
-                  ) : (
-                    s.entries.map((e) => (
-                      <div className="rp-entry" key={e.id}>
-                        <div className="rp-entry-head">
-                          <span className="rp-title">
-                            {e.title}
-                            {e.organization && <span className="rp-org"> — {e.organization}</span>}
-                          </span>
-                          <span className="rp-dates">{dateRange(e)}</span>
-                        </div>
-                        {e.location && <div className="rp-loc">{e.location}</div>}
-                        {e.bullets?.length > 0 && (
-                          <ul className="rp-bullets">{e.bullets.map((b, i) => <li key={i}>{b}</li>)}</ul>
-                        )}
-                      </div>
-                    ))
-                  )}
-                </section>
-              );
-            })}
-          </article>
+/** A quiet saving/error indicator, so a failed write is never silent. */
+function SavingBadge() {
+  const { busy, error, clearError } = useDoc();
+  if (!busy && !error) return null;
+  return (
+    <div className="resume-saving no-print">
+      {busy && <Badge variant="muted">saving…</Badge>}
+      {error && <Badge onClick={clearError} title="Dismiss">{error}</Badge>}
+    </div>
+  );
+}
+
+/**
+ * The failure mode upstream leaves silent: `metadata.layout` decides what
+ * renders, so a section that isn't on a page is invisible with no explanation.
+ */
+function Warnings({ warnings }) {
+  const { run, readOnly } = useDoc();
+  const unplaced = warnings?.unplaced ?? [];
+  if (!unplaced.length) return null;
+  const label = (s) => SECTION_LABELS[s] ?? s;
+  return (
+    <Card className="no-print resume-warning">
+      <strong>{unplaced.length} section{unplaced.length === 1 ? '' : 's'} won’t print</strong>{' '}
+      — {unplaced.map(label).join(', ')} {unplaced.length === 1 ? 'has' : 'have'} content but{' '}
+      {unplaced.length === 1 ? 'is' : 'are'} not placed on any page.
+      {!readOnly && (
+        <Button variant="secondary" style={{ marginLeft: 10 }}
+          onClick={() => run(unplaced.map((s) => ({ op: 'insert', path: 'metadata.layout.pages.0.main', value: s })))}>
+          Add {unplaced.length === 1 ? 'it' : 'them'} to page 1
+        </Button>
+      )}
+    </Card>
+  );
+}
+
+/** Template, colours, typography, page setup. */
+function DesignPanel() {
+  const { doc, commit, run, readOnly } = useDoc();
+  const m = doc.metadata;
+  const num = (path, value) => commit(path, Number(value));
+
+  return (
+    <Card className="no-print resume-panel">
+      <div className="resume-panel-row">
+        <label>Template</label>
+        <div className="resume-templates">
+          {TEMPLATE_LIST.map((t) => (
+            <button key={t.id} type="button" title={t.blurb} disabled={readOnly}
+              className={`resume-template${m.template === t.id ? ' on' : ''}`}
+              onClick={() => commit('metadata.template', t.id)}>
+              <span className={`resume-template-thumb thumb-${t.id}`} aria-hidden />
+              {t.name}
+            </button>
+          ))}
         </div>
       </div>
-    </section>
+
+      <div className="resume-panel-row">
+        <label>Accent</label>
+        <span className="resume-swatches">
+          {ACCENTS.map((c) => (
+            <button key={c} type="button" disabled={readOnly} title={c} style={{ background: c }}
+              className={`swatch${m.design.colors.primary === c ? ' on' : ''}`}
+              onClick={() => commit('metadata.design.colors.primary', c)} />
+          ))}
+        </span>
+        <label>Ratings</label>
+        <Select value={m.design.level.type} disabled={readOnly}
+          onValueChange={(v) => commit('metadata.design.level.type', v)}>
+          <SelectTrigger className="w-auto"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            {LEVEL_TYPES.map((l) => <SelectItem key={l.id} value={l.id}>{l.name}</SelectItem>)}
+          </SelectContent>
+        </Select>
+      </div>
+
+      <div className="resume-panel-row">
+        <label>Font</label>
+        <Select value={m.typography.body.fontFamily} disabled={readOnly}
+          onValueChange={(v) => run([
+            { op: 'set', path: 'metadata.typography.body.fontFamily', value: v },
+            { op: 'set', path: 'metadata.typography.heading.fontFamily', value: v },
+          ])}>
+          <SelectTrigger className="w-auto"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            {FONT_NAMES.map((f) => <SelectItem key={f} value={f}>{f}</SelectItem>)}
+          </SelectContent>
+        </Select>
+
+        <label>Size</label>
+        <input type="range" min="7" max="14" step="0.5" disabled={readOnly}
+          value={m.typography.body.fontSize}
+          onChange={(e) => num('metadata.typography.body.fontSize', e.target.value)} />
+        <span className="resume-num">{m.typography.body.fontSize}pt</span>
+
+        <label>Line height</label>
+        <input type="range" min="1" max="2" step="0.05" disabled={readOnly}
+          value={m.typography.body.lineHeight}
+          onChange={(e) => num('metadata.typography.body.lineHeight', e.target.value)} />
+        <span className="resume-num">{m.typography.body.lineHeight}</span>
+      </div>
+
+      <div className="resume-panel-row">
+        <label>Paper</label>
+        <Select value={m.page.format} disabled={readOnly} onValueChange={(v) => commit('metadata.page.format', v)}>
+          <SelectTrigger className="w-auto"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            {PAGE_FORMATS.map((f) => <SelectItem key={f.id} value={f.id}>{f.name}</SelectItem>)}
+          </SelectContent>
+        </Select>
+
+        <label>Margins</label>
+        <input type="range" min="0" max="30" step="1" disabled={readOnly} title="Left / right"
+          value={m.page.marginX} onChange={(e) => num('metadata.page.marginX', e.target.value)} />
+        <input type="range" min="0" max="30" step="1" disabled={readOnly} title="Top / bottom"
+          value={m.page.marginY} onChange={(e) => num('metadata.page.marginY', e.target.value)} />
+
+        <label>Spacing</label>
+        <input type="range" min="0" max="20" step="1" disabled={readOnly} title="Between sections"
+          value={m.page.gapY} onChange={(e) => num('metadata.page.gapY', e.target.value)} />
+
+        <label className="resume-check">
+          <input type="checkbox" checked={m.page.hideIcons} disabled={readOnly}
+            onChange={(e) => commit('metadata.page.hideIcons', e.target.checked)} />
+          <span>Hide icons</span>
+        </label>
+        <label className="resume-check">
+          <input type="checkbox" checked={m.page.hideSectionIcons} disabled={readOnly}
+            onChange={(e) => commit('metadata.page.hideSectionIcons', e.target.checked)} />
+          <span>Hide section icons</span>
+        </label>
+      </div>
+    </Card>
+  );
+}
+
+/**
+ * Which sections are on which page. Manual, like upstream — that's what makes
+ * two-column templates possible — but with the off-page sections shown, because
+ * "where did my Awards go" is the question upstream's version can't answer.
+ */
+function LayoutPanel() {
+  const { doc, run, readOnly } = useDoc();
+  const pages = doc.metadata.layout.pages;
+  const placed = new Set(pages.flatMap((p) => [...p.main, ...p.sidebar]));
+  const all = ['summary', ...SECTION_KEYS, ...doc.customSections.map((c) => c.id)];
+  const off = all.filter((s) => !placed.has(s));
+  const label = (s) => SECTION_LABELS[s] ?? doc.customSections.find((c) => c.id === s)?.title ?? s;
+
+  const removeFrom = (pi, col, s) => ({
+    op: 'set', path: `metadata.layout.pages.${pi}.${col}`,
+    value: pages[pi][col].filter((x) => x !== s),
+  });
+
+  const moveTo = (s, pi, col) => {
+    const ops = pages.flatMap((p, i) => [
+      ...(p.main.includes(s) ? [removeFrom(i, 'main', s)] : []),
+      ...(p.sidebar.includes(s) ? [removeFrom(i, 'sidebar', s)] : []),
+    ]);
+    // Insert against the post-removal array so a same-column move lands right.
+    const base = pages[pi][col].filter((x) => x !== s);
+    ops.push({ op: 'set', path: `metadata.layout.pages.${pi}.${col}`, value: [...base, s] });
+    run(ops);
+  };
+
+  const nudge = (pi, col, s, dir) => {
+    const arr = [...pages[pi][col]];
+    const i = arr.indexOf(s);
+    const j = i + dir;
+    if (j < 0 || j >= arr.length) return;
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+    run([{ op: 'set', path: `metadata.layout.pages.${pi}.${col}`, value: arr }]);
+  };
+
+  return (
+    <Card className="no-print resume-panel">
+      <p className="resume-panel-hint">
+        Pages are assigned by hand — nothing reflows on its own. The five templates shipped so far are
+        single-column, so <strong>main and sidebar print as one flow</strong>; the split starts to matter
+        with the two-column templates.
+      </p>
+
+      {pages.map((p, pi) => (
+        <div key={pi} className="resume-layout-page">
+          <div className="resume-layout-head">
+            <strong>Page {pi + 1}</strong>
+            {pages.length > 1 && !readOnly && (
+              <button className="ibtn danger" title="Remove this page (its sections move to page 1)"
+                onClick={() => run([
+                  { op: 'set', path: 'metadata.layout.pages.0.main', value: [...pages[0].main, ...(pi === 0 ? [] : [...p.main, ...p.sidebar])] },
+                  { op: 'remove', path: `metadata.layout.pages.${pi}` },
+                ])}>✕</button>
+            )}
+          </div>
+          {['main', 'sidebar'].map((col) => (
+            <div key={col} className="resume-layout-col">
+              <span className="resume-layout-label">{col}</span>
+              <div className="resume-chips">
+                {p[col].map((s) => (
+                  <span key={s} className="resume-chip">
+                    {label(s)}
+                    {!readOnly && (
+                      <>
+                        <button title="Earlier" onClick={() => nudge(pi, col, s, -1)}>↑</button>
+                        <button title="Later" onClick={() => nudge(pi, col, s, 1)}>↓</button>
+                        <button title={col === 'main' ? 'Move to sidebar' : 'Move to main'}
+                          onClick={() => moveTo(s, pi, col === 'main' ? 'sidebar' : 'main')}>⇄</button>
+                        <button title="Take off the page" onClick={() => run([removeFrom(pi, col, s)])}>✕</button>
+                      </>
+                    )}
+                  </span>
+                ))}
+                {!p[col].length && <span className="resume-chip-empty">empty</span>}
+              </div>
+            </div>
+          ))}
+        </div>
+      ))}
+
+      {!readOnly && (
+        <Button variant="secondary"
+          onClick={() => run([{ op: 'insert', path: 'metadata.layout.pages', value: { fullWidth: false, main: [], sidebar: [] } }])}>
+          + Add page
+        </Button>
+      )}
+
+      {!!off.length && (
+        <div className="resume-layout-off">
+          <span className="resume-layout-label">not on any page</span>
+          <div className="resume-chips">
+            {off.map((s) => (
+              <span key={s} className="resume-chip muted">
+                {label(s)}
+                {!readOnly && <button title="Add to page 1" onClick={() => moveTo(s, 0, 'main')}>+</button>}
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {!readOnly && (
+        <div className="resume-layout-add">
+          <Button variant="secondary" onClick={() => {
+            const cid = uid();
+            run([
+              { op: 'insert', path: 'customSections', value: { id: cid, type: 'projects', title: 'New section', icon: '', columns: 1, hidden: false, keepTogether: false, startOnNewPage: false, items: [] } },
+              { op: 'insert', path: 'metadata.layout.pages.0.main', value: cid },
+            ]);
+          }}>+ Custom section</Button>
+        </div>
+      )}
+    </Card>
   );
 }
 
@@ -410,7 +606,6 @@ function NameDialog({ title, label, initial, hint, onClose, onSubmit }) {
       <form onSubmit={submit}>
         <label className="resume-field">
           <span>{label}</span>
-          {/* autoFocus so it behaves like the prompt it replaces */}
           <input autoFocus value={v} onChange={(e) => setV(e.target.value)} />
         </label>
         {hint && <p style={{ color: 'var(--muted)', fontSize: 12.5, margin: '10px 0 0' }}>{hint}</p>}
@@ -419,7 +614,27 @@ function NameDialog({ title, label, initial, hint, onClose, onSubmit }) {
   );
 }
 
-// Upload an existing résumé (file or pasted text) → Claude lays it out.
+/* Click-or-drop file target, shared by the empty state and the Upload dialog. */
+function Dropzone({ onFile, busy, compact }) {
+  const inputRef = useRef(null);
+  const [over, setOver] = useState(false);
+  return (
+    <div
+      className={`resume-dropzone${over ? ' over' : ''}${compact ? ' compact' : ''}`}
+      onClick={() => !busy && inputRef.current?.click()}
+      onDragOver={(e) => { e.preventDefault(); setOver(true); }}
+      onDragLeave={() => setOver(false)}
+      onDrop={(e) => { e.preventDefault(); setOver(false); if (!busy) onFile(e.dataTransfer.files?.[0]); }}
+    >
+      <input ref={inputRef} type="file" hidden accept=".pdf,.docx,.txt,.md,.markdown,.json"
+        onChange={(e) => { onFile(e.target.files?.[0] || null); e.target.value = ''; }} />
+      {busy
+        ? <span>Reading and laying it out…</span>
+        : <span><strong>Drop your résumé here</strong> or click to browse — PDF, DOCX, TXT, MD, JSON</span>}
+    </div>
+  );
+}
+
 function ImportDialog({ onClose, onImport, busy }) {
   const [file, setFile] = useState(null);
   const [text, setText] = useState('');
@@ -427,12 +642,12 @@ function ImportDialog({ onClose, onImport, busy }) {
   const [error, setError] = useState(null);
   const ready = !!file || text.trim().length > 40;
 
-  async function go() {
+  async function go(f = file) {
     setError(null);
     try {
       await onImport({
-        file, text: file ? undefined : text,
-        label: label.trim() || (file ? file.name.replace(/\.[^.]+$/, '') : 'Imported résumé'),
+        file: f, text: f ? undefined : text,
+        label: label.trim() || (f ? f.name.replace(/\.[^.]+$/, '') : 'Imported résumé'),
       });
       onClose();
     } catch (e) { setError(e.message); }
@@ -443,29 +658,22 @@ function ImportDialog({ onClose, onImport, busy }) {
       <>
         <Button variant="secondary" onClick={onClose} disabled={busy}>Cancel</Button>
         <span className="spacer" />
-        <Button onClick={go} disabled={!ready || busy}>
-          {busy ? 'Reading it…' : 'Import'}
-        </Button>
+        <Button onClick={() => go()} disabled={!ready || busy}>{busy ? 'Reading it…' : 'Import'}</Button>
       </>
     }>
       <p style={{ marginTop: 0, color: 'var(--muted)', fontSize: 13 }}>
-        Drop in the résumé you already have — <strong>PDF, DOCX, TXT, or MD</strong> — and Jarvis reads it and
-        lays it out into sections and bullets you can edit. It becomes a new version; nothing existing is
-        touched. Everything stays on this machine.
+        Spidey reads it, lays it out into typed sections, and matches the template to how the document
+        looks. A JSON export from Reactive Resume (rxresu.me) is read directly, no model needed.
+        It becomes a new version; nothing existing is touched. Everything stays on this machine.
       </p>
 
-      <label className="resume-field">
-        <span>File</span>
-        <Input type="file" accept=".pdf,.docx,.txt,.md,.markdown,.json" disabled={busy}
-          onChange={(e) => { setFile(e.target.files?.[0] || null); setError(null); }} />
-      </label>
+      <Dropzone compact busy={busy} onFile={(f) => { if (f) { setFile(f); go(f); } }} />
 
       <div className="resume-import-or"><span>or paste the text</span></div>
 
       <label className="resume-field">
-        <Textarea rows={7} value={text} disabled={busy || !!file}
-          placeholder={file ? 'Using the file above — clear it to paste instead.' : 'Paste your résumé text here…'}
-          onChange={(e) => setText(e.target.value)} />
+        <Textarea rows={7} value={text} disabled={busy}
+          placeholder="Paste your résumé text here…" onChange={(e) => setText(e.target.value)} />
       </label>
 
       <label className="resume-field" style={{ marginTop: 10 }}>
@@ -477,75 +685,8 @@ function ImportDialog({ onClose, onImport, busy }) {
       {error && <p style={{ color: 'var(--danger)', fontSize: 12.5 }}>{error}</p>}
       <p style={{ color: 'var(--muted)', fontSize: 11.5, marginBottom: 0 }}>
         Scanned/image-only PDFs have no text to read — paste the text instead. If the layout can’t be parsed,
-        the full text lands in an “Imported” section so nothing is lost.
+        the full text lands in the summary so nothing is lost.
       </p>
     </Modal>
-  );
-}
-
-// Text input that commits on blur (never mid-keystroke, so no debounce games).
-function Field({ label, value, onSave, disabled, placeholder }) {
-  return (
-    <label className="resume-field">
-      <span>{label}</span>
-      <input
-        defaultValue={value || ''} key={value || ''} disabled={disabled} placeholder={placeholder}
-        onBlur={(e) => e.target.value !== (value || '') && onSave(e.target.value)}
-      />
-    </label>
-  );
-}
-
-function EntryEditor({ entry: e, onSave, onDelete, onMove, disabled, first, last }) {
-  return (
-    <div className="resume-entry">
-      <div className="resume-entry-top">
-        <input className="resume-entry-title" defaultValue={e.title || ''} placeholder="Role / degree / project" disabled={disabled}
-          onBlur={(v) => v.target.value !== (e.title || '') && onSave({ title: v.target.value })} />
-        <div className="resume-sec-btns">
-          <button className="ibtn" disabled={disabled || first} onClick={() => onMove(-1)} title="Move up">↑</button>
-          <button className="ibtn" disabled={disabled || last} onClick={() => onMove(1)} title="Move down">↓</button>
-          <button className="ibtn danger" disabled={disabled} onClick={onDelete} title="Delete entry">✕</button>
-        </div>
-      </div>
-      <div className="resume-grid">
-        <Field label="Organization" value={e.organization} disabled={disabled} onSave={(v) => onSave({ organization: v })} />
-        <Field label="Location" value={e.location} disabled={disabled} onSave={(v) => onSave({ location: v })} />
-        <Field label="Start" value={e.start_date} disabled={disabled} placeholder="Jun 2025" onSave={(v) => onSave({ start_date: v })} />
-        <Field label="End" value={e.end_date} disabled={disabled || e.current} placeholder={e.current ? 'Present' : 'Aug 2025'} onSave={(v) => onSave({ end_date: v })} />
-      </div>
-      <label className="resume-check">
-        <input type="checkbox" checked={!!e.current} disabled={disabled} onChange={(v) => onSave({ current: v.target.checked })} />
-        <span>Current (shows “Present”)</span>
-      </label>
-      <label className="resume-field">
-        <span>Bullets — one per line</span>
-        <textarea rows={Math.max(2, (e.bullets?.length || 0) + 1)} defaultValue={lines(e.bullets)} key={lines(e.bullets)} disabled={disabled}
-          placeholder="Built X that did Y, cutting Z by 40%"
-          onBlur={(v) => v.target.value !== lines(e.bullets) && onSave({ bullets: toBullets(v.target.value) })} />
-      </label>
-    </div>
-  );
-}
-
-function LinksEditor({ links, onSave, disabled }) {
-  const list = links || [];
-  const set = (i, patch) => onSave(list.map((l, j) => (i === j ? { ...l, ...patch } : l)));
-  return (
-    <div className="resume-links">
-      <div className="resume-links-head">
-        <span>Links</span>
-        <Button variant="secondary" disabled={disabled} onClick={() => onSave([...list, { label: '', url: '' }])}>+ Add</Button>
-      </div>
-      {list.map((l, i) => (
-        <div className="resume-link-row" key={i}>
-          <input defaultValue={l.label} placeholder="GitHub" disabled={disabled}
-            onBlur={(e) => e.target.value !== l.label && set(i, { label: e.target.value })} />
-          <input defaultValue={l.url} placeholder="https://github.com/you" disabled={disabled}
-            onBlur={(e) => e.target.value !== l.url && set(i, { url: e.target.value })} />
-          <button className="ibtn danger" disabled={disabled} onClick={() => onSave(list.filter((_, j) => j !== i))}>✕</button>
-        </div>
-      ))}
-    </div>
   );
 }

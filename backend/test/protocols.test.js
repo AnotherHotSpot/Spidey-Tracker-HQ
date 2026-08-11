@@ -393,8 +393,8 @@ test('maskJson leaves enum/count fields intact on a realistic class row', () => 
 
 test('maskJson is deterministic, structure-preserving, and masks the real values', () => {
   const row = {
-    id: 7, person_id: 3, name: 'Sarah Chen', email: 'sarah@real.com', phone: '217-555-0100',
-    amount: 42.5, status: 'open', lat: 41.5, lng: -74.0, notes: 'private', due_date: '2026-07-20',
+    id: 7, person_id: 3, name: 'Sarah Chen', email: 'sarah@example.com', phone: '888-555-0100',
+    amount: 42.5, status: 'open', lat: 40.0, lng: -75.0, notes: 'private', due_date: '2026-07-20',
     birthday: '1999-03-14',
   };
   const a = M.maskJson(row, 'seed');
@@ -409,14 +409,14 @@ test('maskJson is deterministic, structure-preserving, and masks the real values
 
   // PII actually changed
   assert.notEqual(a.name, 'Sarah Chen');
-  assert.notEqual(a.email, 'sarah@real.com');
-  assert.notEqual(a.phone, '217-555-0100');
+  assert.notEqual(a.email, 'sarah@example.com');
+  assert.notEqual(a.phone, '888-555-0100');
   assert.notEqual(a.amount, 42.5);
-  assert.notEqual(a.lat, 41.5);
+  assert.notEqual(a.lat, 40.0);
   assert.notEqual(a.birthday, '1999-03-14');
   assert.match(a.email, /@example\.com$/);
   assert.equal(a.birthday.slice(0, 4), '1999', 'DOB keeps the year (age), moves month/day');
-  assert.ok(Math.abs(a.lat - 41.5) < 0.1, 'coordinate nudged only slightly');
+  assert.ok(Math.abs(a.lat - 40.0) < 0.1, 'coordinate nudged only slightly');
 });
 
 test('maskJson recurses into arrays and nested objects; empty strings pass through', () => {
@@ -469,21 +469,66 @@ test('contentMaskMiddleware REFUSES writes while masked (a masked form must neve
   assert.equal(call('PUT', '/resume/1').nexted, true, 'writes resume once the protocol is off');
 });
 
-test('the mask covers résumé PII (orgs, bullets, headline) but not the version label', () => {
+test('the mask covers résumé PII but not the version label or the styling', () => {
+  // The v5 document shape: version metadata on the row, content under `data`.
   const doc = {
     id: 1, label: 'Master', is_master: true,
-    full_name: 'Jordan Rivera', headline: 'CS student', email: 'me@real.com',
-    sections: [{ id: 2, title: 'Experience', kind: 'entries', entries: [
-      { id: 3, title: 'Security Intern', organization: 'SURE', bullets: ['Built the AI pentest harness'] },
-    ] }],
+    data: {
+      basics: { name: 'Jordan Rivera', headline: 'CS student', email: 'jordan@example.com', phone: '888-555-0100', location: 'Anytown, USA' },
+      summary: { title: 'Summary', content: '<p>Analytical and results-driven.</p>' },
+      sections: {
+        experience: { title: 'Experience', hidden: false, items: [
+          { id: 'e1', company: 'Acme Security', position: 'Security Intern', location: 'Anytown, USA',
+            description: '<ul><li>Built the AI pentest harness</li></ul>' },
+        ] },
+        profiles: { title: 'Profiles', items: [{ id: 'p1', network: 'GitHub', username: 'jrivera' }] },
+        certifications: { title: 'Certifications', items: [{ id: 'c1', title: 'Security+', issuer: 'CompTIA' }] },
+      },
+      metadata: {
+        template: 'onyx',
+        page: { format: 'a4', marginX: 14 },
+        design: { colors: { primary: 'rgba(220, 38, 38, 1)', text: 'rgba(0, 0, 0, 1)', background: 'rgba(255, 255, 255, 1)' } },
+        typography: { body: { fontFamily: 'IBM Plex Serif', fontSize: 10, lineHeight: 1.5 } },
+        layout: { sidebarWidth: 35, pages: [{ main: ['experience'], sidebar: ['profiles'] }] },
+      },
+    },
   };
   const m = M.maskJson(doc, 'hq');
+
   assert.equal(m.label, 'Master', 'the version label is a UI label, not PII — it must survive');
   assert.equal(m.id, 1);
-  assert.equal(m.sections[0].kind, 'entries', 'structure intact');
-  assert.notEqual(m.full_name, 'Jordan Rivera');
-  assert.notEqual(m.headline, 'CS student');
-  assert.notEqual(m.sections[0].entries[0].organization, 'SURE', 'employer is identifying');
-  assert.notEqual(m.sections[0].entries[0].bullets[0], 'Built the AI pentest harness');
-  assert.equal(m.sections[0].entries[0].bullets.length, 1, 'bullets stay an array of the same length');
+  assert.notEqual(m.data.basics.name, 'Jordan Rivera');
+  assert.notEqual(m.data.basics.headline, 'CS student');
+  assert.notEqual(m.data.sections.experience.items[0].company, 'Acme Security', 'employer is identifying');
+  assert.notEqual(m.data.sections.experience.items[0].description, doc.data.sections.experience.items[0].description);
+  assert.notEqual(m.data.summary.content, doc.data.summary.content);
+  // A profile handle identifies harder than the employer the mask already hides.
+  assert.notEqual(m.data.sections.profiles.items[0].username, 'jrivera');
+  assert.notEqual(m.data.sections.certifications.items[0].issuer, 'CompTIA');
+
+  // STYLING MUST SURVIVE. `metadata.design.colors.text` and `page.format` sit
+  // under keys the mask could plausibly claim; masking them would replace a CSS
+  // colour with a sentence and the sheet would render as garbage.
+  assert.deepEqual(m.data.metadata.design.colors, doc.data.metadata.design.colors);
+  assert.equal(m.data.metadata.page.format, 'a4');
+  assert.equal(m.data.metadata.template, 'onyx');
+  assert.equal(m.data.metadata.typography.body.fontFamily, 'IBM Plex Serif');
+  assert.deepEqual(m.data.metadata.layout.pages[0].main, ['experience'], 'layout drives what renders — never mask it');
+
+  // Structure intact: ids and array shapes are what keep the UI coherent.
+  assert.equal(m.data.sections.experience.items[0].id, 'e1');
+  assert.equal(m.data.sections.experience.items.length, 1);
+});
+
+// A 40-character sentence in a section heading reflows a fixed-size page box,
+// so the masked view would misreport how many pages the résumé prints to.
+test('short labels get short stand-ins so masked layouts keep their shape', () => {
+  for (const short of ['Experience', 'Security+', 'React', 'Skills']) {
+    const out = M.maskValue('title', short, 'hq');
+    assert.notEqual(out, short, `${short} should still be masked`);
+    assert.ok(out.length <= 12, `"${short}" → "${out}" is too long to sit in a heading`);
+  }
+  // Real prose still gets prose, so a masked note doesn't read as a stray word.
+  const long = M.maskValue('notes', 'A long paragraph about what I actually did at work.', 'hq');
+  assert.ok(long.length > 20, `expected a sentence, got "${long}"`);
 });

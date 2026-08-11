@@ -2,7 +2,7 @@ import { db } from '@/backend/db';
 import { dateStr } from '@/backend/lib/dates';
 import { recordActivity, removeActivity } from '@/backend/lib/activity';
 import { json, body } from '@/lib/http';
-import { streak } from '../../_streak';
+import { streak } from '@/backend/lib/habits';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';

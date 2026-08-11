@@ -2,6 +2,10 @@
 // defensive build from (untrusted) model output, and — most importantly — that a
 // bad/absent model NEVER loses the user's upload. The LLM is injected, so these
 // stay hermetic and offline.
+//
+// The first two tests are also a COUPLING GUARD: backend/lib/syllabus-import.js
+// imports extractText and extractJsonObject from resume-import.js, so those two
+// signatures must survive any rewrite of this module.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -32,11 +36,22 @@ test('extractText reads text formats and refuses what it cannot parse', async ()
   await assert.rejects(() => I.extractText({ filename: 'r.pdf' }), /was empty/);
 });
 
-test('buildFromStructure maps a model structure into sections and entries', async () => {
+test('matchTemplate maps style hints onto the nearest preset', () => {
+  assert.deepEqual(I.matchTemplate({ font: 'serif' }), { template: 'classic' });
+  assert.deepEqual(I.matchTemplate({ font: 'serif', centered: true }), { template: 'elegant' });
+  assert.deepEqual(I.matchTemplate({ font: 'sans', accent: '#2563A8' }), { template: 'modern', accent: '#2563a8' });
+  assert.deepEqual(I.matchTemplate({ font: 'sans', dense: true }), { template: 'compact' });
+  assert.deepEqual(I.matchTemplate({ font: 'sans' }), { template: 'minimal' });
+  assert.deepEqual(I.matchTemplate({ font: 'sans', accent: 'blue-ish' }), { template: 'minimal' }, 'junk accent dropped');
+  assert.deepEqual(I.matchTemplate(null), {}, 'no hints → no style');
+  assert.deepEqual(I.matchTemplate('serif'), {}, 'non-object hints → no style');
+});
+
+test('buildFromStructure turns model output into a typed v5 document', async () => {
   const { getFullResume } = await import('../lib/resume.js');
   const id = I.buildFromStructure({
     full_name: 'Jane Doe', headline: 'SWE', email: 'j@x.com', phone: '555', location: 'NY',
-    links: [{ label: 'GitHub', url: 'https://gh/j' }],
+    links: [{ label: 'GitHub', url: 'https://github.com/jane' }],
     sections: [
       { kind: 'text', title: 'Summary', body: 'Engineer.' },
       { kind: 'entries', title: 'Experience', entries: [
@@ -44,26 +59,43 @@ test('buildFromStructure maps a model structure into sections and entries', asyn
       ] },
     ],
   }, 'Built');
-  const doc = getFullResume(id);
-  assert.equal(doc.label, 'Built');
-  assert.equal(doc.full_name, 'Jane Doe');
-  assert.equal(doc.email, 'j@x.com');
-  assert.deepEqual(doc.links, [{ label: 'GitHub', url: 'https://gh/j' }]);
-  assert.deepEqual(doc.sections.map((s) => [s.title, s.kind]), [['Summary', 'text'], ['Experience', 'entries']]);
-  assert.equal(doc.sections[0].body, 'Engineer.');
-  const e = doc.sections[1].entries[0];
-  assert.equal(e.title, 'SWE Intern');
-  assert.equal(e.organization, 'Acme');
-  assert.equal(e.current, true);
-  assert.deepEqual(e.bullets, ['Shipped X']);
-  // An import must NOT hijack the master flag from an existing résumé.
-  assert.equal(doc.sections.length, 2, 'no default skeleton sections were seeded over the import');
+
+  const r = getFullResume(id);
+  assert.equal(r.label, 'Built');
+  assert.equal(r.data.basics.name, 'Jane Doe');
+  assert.equal(r.data.basics.email, 'j@x.com');
+  assert.match(r.data.summary.content, /Engineer\./);
+
+  // The model speaks the flat entry vocabulary; the document stores typed fields.
+  const job = r.data.sections.experience.items[0];
+  assert.equal(job.position, 'SWE Intern');
+  assert.equal(job.company, 'Acme');
+  assert.equal(job.period, 'Jun 2024 – Present');
+  assert.equal(job.description, '<ul><li>Shipped X</li></ul>');
+
+  // Links become Profiles, which is where every template renders them.
+  assert.equal(r.data.sections.profiles.items[0].network, 'GitHub');
+  assert.equal(r.data.sections.profiles.items[0].username, 'jane');
+
+  // Everything imported has to be on a page or it renders as nothing.
+  assert.deepEqual(r.warnings.unplaced, []);
+});
+
+test('buildFromStructure maps detected style hints onto v5 metadata', async () => {
+  const { getFullResume } = await import('../lib/resume.js');
+  const hinted = I.buildFromStructure({
+    full_name: 'Styled', sections: [{ kind: 'text', title: 'Summary', body: 'x' }],
+    style: { font: 'sans', accent: '#7a1f2b' },
+  }, 'Styled import');
+  const m = getFullResume(hinted).data.metadata;
+  assert.equal(m.template, 'rhyhorn', 'the legacy "modern" preset maps onto a ported template');
+  assert.equal(m.design.colors.primary, 'rgba(122, 31, 43, 1)', 'hex accents become rgba');
 });
 
 test('buildFromStructure is defensive about junk model output', async () => {
   const { getFullResume } = await import('../lib/resume.js');
   const id = I.buildFromStructure({
-    full_name: '   ',                       // blank → null, not a stored blank
+    full_name: '   ',                       // blank
     links: 'not-an-array',                  // wrong type → dropped
     sections: [
       null,                                 // junk
@@ -76,14 +108,40 @@ test('buildFromStructure is defensive about junk model output', async () => {
       { kind: 'weird', title: 'Odd' },      // unknown kind → treated as entries
     ],
   }, 'Junk');
-  const doc = getFullResume(id);
-  assert.equal(doc.full_name, null, 'blank string stored as null');
-  assert.deepEqual(doc.links, [], 'non-array links dropped');
-  assert.deepEqual(doc.sections.map((s) => s.title), ['Experience', 'Odd'], 'junk sections dropped');
-  const entries = doc.sections[0].entries;
-  assert.deepEqual(entries.map((e) => e.title), ['Real Role', 'OrgOnly']);
-  assert.deepEqual(entries[0].bullets, ['ok'], 'blank bullets pruned');
-  assert.equal(doc.sections[1].kind, 'entries', 'unknown kind coerced to entries');
+
+  const d = getFullResume(id).data;
+  assert.equal(d.basics.name, '', 'blank name stored as empty, never as "   "');
+  assert.equal(d.sections.profiles.items.length, 0, 'non-array links dropped');
+  const items = d.sections.experience.items;
+  assert.deepEqual(items.map((e) => e.position), ['Real Role', 'OrgOnly']);
+  assert.equal(items[0].description, '<ul><li>ok</li></ul>', 'blank bullets pruned');
+  assert.ok(d.customSections.some((c) => c.title === 'Odd'), 'unrecognised heading kept as a custom section');
+});
+
+// The whole justification for adopting Reactive Resume's schema verbatim is that
+// a document can move between HQ and rxresu.me. Guard it rather than assume it.
+test('a v5 document round-trips through import unchanged', async () => {
+  const { getFullResume } = await import('../lib/resume.js');
+  const { defaultResumeData } = await import('../../lib/resume/schema.js');
+
+  const original = defaultResumeData();
+  original.basics.name = 'Round Trip';
+  original.basics.email = 'rt@x.com';
+  original.metadata.template = 'kakuna';
+  original.metadata.design.colors.primary = 'rgba(12, 34, 56, 1)';
+  original.metadata.page.format = 'letter';
+  original.sections.experience.items.push({
+    id: 'rt-1', hidden: false, company: 'Acme', position: 'Engineer', location: 'NY',
+    period: '2024 – Present', website: { url: '', label: '', inlineLink: false },
+    description: '<ul><li>Kept verbatim</li></ul>', roles: [],
+  });
+
+  // Exactly what leaves HQ as an export and comes back as an upload.
+  const wire = JSON.parse(JSON.stringify(original));
+  assert.equal(I.isV5Document(wire), true, 'a v5 document must be recognised as one');
+
+  const id = I.buildFromStructure(wire, 'Round trip');
+  assert.deepEqual(getFullResume(id).data, original, 'the document changed on the way through');
 });
 
 test('importResume uses the model when it returns usable JSON', async () => {
@@ -97,8 +155,8 @@ test('importResume uses the model when it returns usable JSON', async () => {
   });
   assert.equal(out.via, 'llm');
   assert.equal(out.warning, undefined);
-  assert.equal(out.resume.full_name, 'Ada L');
-  assert.equal(out.resume.sections[0].entries[0].bullets[0], 'Wrote the first program');
+  assert.equal(out.resume.data.basics.name, 'Ada L');
+  assert.equal(out.resume.data.sections.experience.items[0].description, '<ul><li>Wrote the first program</li></ul>');
 });
 
 test('importResume NEVER loses the upload when the model returns junk', async () => {
@@ -108,8 +166,11 @@ test('importResume NEVER loses the upload when the model returns junk', async ()
   });
   assert.equal(out.via, 'raw');
   assert.match(out.warning, /Imported/);
-  assert.equal(out.resume.sections[0].title, 'Imported');
-  assert.match(out.resume.sections[0].body, /MY REAL RESUME TEXT/, 'the raw text survived');
+  assert.equal(out.resume.data.summary.title, 'Imported');
+  assert.match(out.resume.data.summary.content, /MY REAL RESUME TEXT/, 'the raw text survived');
+  // The fallback shows only the summary — a wall of empty headings would read
+  // as though the import had mangled the file.
+  assert.deepEqual(out.resume.data.metadata.layout.pages[0].main, ['summary']);
 });
 
 test('importResume NEVER loses the upload when the model throws', async () => {
@@ -119,10 +180,10 @@ test('importResume NEVER loses the upload when the model throws', async () => {
   });
   assert.equal(out.via, 'raw');
   assert.match(out.warning, /model offline/, 'the reason is surfaced, not swallowed');
-  assert.match(out.resume.sections[0].body, /SECOND REAL RESUME/);
+  assert.match(out.resume.data.summary.content, /SECOND REAL RESUME/);
 });
 
-test('importResume takes our own JSON export without touching the model', async () => {
+test('importResume takes JSON without touching the model', async () => {
   let called = false;
   const out = await I.importResume({
     json: { full_name: 'From JSON', sections: [{ kind: 'text', title: 'Summary', body: 'hi' }] },
@@ -131,7 +192,7 @@ test('importResume takes our own JSON export without touching the model', async 
   });
   assert.equal(out.via, 'json');
   assert.equal(called, false, 'the JSON path must not spend a model call');
-  assert.equal(out.resume.full_name, 'From JSON');
+  assert.equal(out.resume.data.basics.name, 'From JSON');
 });
 
 test('importResume refuses an empty extraction with a useful message', async () => {

@@ -86,7 +86,7 @@ export default function AiOverview({ mode, payload, accent = '#7C4DFF' }: AiOver
               {/* Header row */}
               <div className="flex items-center justify-between mb-1.5">
                 <span className="font-mono tracking-widest text-[8px]" style={{ color: accent }}>
-                  {result ? `OSIRIS ${result.generatedBy === 'claude' ? 'AI' : 'ANALYST'}` : 'OSIRIS ANALYST'}
+                  {result ? `SPIDEY ${result.generatedBy === 'claude' ? 'AI' : 'ANALYST'}` : 'SPIDEY ANALYST'}
                 </span>
                 <div className="flex items-center gap-2">
                   <button onClick={generate} disabled={loading} className="hover:opacity-70 transition-opacity" title="Regenerate">

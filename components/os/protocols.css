@@ -1,4 +1,4 @@
-/* Voice-activated protocol chrome (ProtocolBar). Ember palette, matches HQ. */
+/* Voice-activated protocol chrome (ProtocolBar). Spidey palette, matches HQ. */
 
 /* When a top banner is showing, push the app down so it clears the topbar, and
    publish the banner's height so every sticky element (topbar, sidebar, the
@@ -70,13 +70,13 @@ body[data-protocol-banner] { --banner-h: 30px; }
   height: 9px;
   border-radius: 50%;
   background: var(--ember);
-  box-shadow: 0 0 0 0 rgba(255, 140, 66, 0.7);
+  box-shadow: 0 0 0 0 rgba(255, 125, 138, 0.7);
   animation: allears-ping 1.6s ease-out infinite;
 }
 @keyframes allears-ping {
-  0% { box-shadow: 0 0 0 0 rgba(255, 140, 66, 0.6); }
-  70% { box-shadow: 0 0 0 9px rgba(255, 140, 66, 0); }
-  100% { box-shadow: 0 0 0 0 rgba(255, 140, 66, 0); }
+  0% { box-shadow: 0 0 0 0 rgba(255, 125, 138, 0.6); }
+  70% { box-shadow: 0 0 0 9px rgba(255, 125, 138, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(255, 125, 138, 0); }
 }
 
 .protocol-chip.study .study-clock {
@@ -112,7 +112,7 @@ body[data-protocol-banner] { --banner-h: 30px; }
   padding: 2px 4px;
   border-radius: 6px;
 }
-.study-pause:hover { color: var(--gold); background: rgba(255, 179, 102, 0.12); }
+.study-pause:hover { color: var(--gold); background: rgba(150, 224, 247, 0.12); }
 .protocol-chip.study.paused .study-clock { color: var(--muted); }
 .protocol-chip.study { cursor: pointer; }
 
@@ -128,7 +128,7 @@ body[data-protocol-banner] { --banner-h: 30px; }
   justify-content: center;
   gap: 16px;
   padding: 32px;
-  background: radial-gradient(circle at 50% 38%, rgba(42, 14, 6, 0.97), rgba(10, 4, 3, 0.985) 72%);
+  background: radial-gradient(circle at 50% 38%, rgba(12, 26, 48, 0.97), rgba(4, 10, 20, 0.985) 72%);
   backdrop-filter: blur(10px);
 }
 .ss-kicker {
@@ -143,7 +143,7 @@ body[data-protocol-banner] { --banner-h: 30px; }
   font-weight: 700;
   line-height: 1;
   color: var(--gold);
-  text-shadow: 0 0 42px rgba(255, 140, 66, 0.35);
+  text-shadow: 0 0 42px rgba(255, 125, 138, 0.35);
   font-variant-numeric: tabular-nums;
 }
 .ss-clock.rest { color: var(--ember); }
@@ -191,12 +191,12 @@ body[data-protocol-banner] { --banner-h: 30px; }
   color: var(--gold);
 }
 .ss-mile.done { opacity: 0.55; }
-.ss-mile.done .ss-mile-dot { border-color: var(--gold); background: rgba(242, 166, 60, 0.15); }
-.ss-mile.now { border-color: var(--ember); box-shadow: 0 0 24px rgba(255, 140, 66, 0.22); }
+.ss-mile.done .ss-mile-dot { border-color: var(--gold); background: rgba(150, 224, 247, 0.15); }
+.ss-mile.now { border-color: var(--ember); box-shadow: 0 0 24px rgba(255, 125, 138, 0.22); }
 .ss-mile.now .ss-mile-dot { border-color: var(--ember); animation: ss-pulse 1.6s ease-in-out infinite; }
 @keyframes ss-pulse {
-  0%, 100% { box-shadow: 0 0 0 0 rgba(255, 140, 66, 0.5); }
-  60% { box-shadow: 0 0 0 8px rgba(255, 140, 66, 0); }
+  0%, 100% { box-shadow: 0 0 0 0 rgba(255, 125, 138, 0.5); }
+  60% { box-shadow: 0 0 0 8px rgba(255, 125, 138, 0); }
 }
 .ss-mile-name { font-size: 12px; color: var(--text); }
 .ss-mile-min { font-size: 11px; color: var(--muted); font-family: var(--mono); }
@@ -223,7 +223,7 @@ body[data-protocol-banner] { --banner-h: 30px; }
   cursor: pointer;
   font-size: 13px;
 }
-.ss-pause:hover { border-color: var(--gold); background: rgba(255, 179, 102, 0.08); }
+.ss-pause:hover { border-color: var(--gold); background: rgba(150, 224, 247, 0.08); }
 .ss-skip {
   background: transparent;
   border: 1px solid var(--border);
@@ -233,7 +233,7 @@ body[data-protocol-banner] { --banner-h: 30px; }
   cursor: pointer;
   font-size: 13px;
 }
-.ss-skip:hover { border-color: var(--ember); background: rgba(255, 140, 66, 0.08); }
+.ss-skip:hover { border-color: var(--ember); background: rgba(255, 125, 138, 0.08); }
 .ss-end {
   background: transparent;
   border: 1px solid var(--border);

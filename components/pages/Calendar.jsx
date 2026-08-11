@@ -9,14 +9,13 @@ import { api } from '@/lib/api';
 import Modal from '@/components/Modal';
 import EventForm from '@/components/EventForm';
 import {
-  fmtTime, ymd, parseYmd, addDays, today, toMinutes,
+  fmtTime, ymd, parseYmd, addDays, today,
   WEEK, WEEK_FULL, MONTHS,
 } from '@/lib/format';
+import { hourBounds, layoutDay } from '@/lib/calendar';
 
-const START_HOUR = 7;
-const END_HOUR = 22;
 const HOUR_PX = 46;
-const HOURS = Array.from({ length: END_HOUR - START_HOUR + 1 }, (_, i) => START_HOUR + i);
+const SNAP_MIN = 30;
 
 function monthMatrix(cursor) {
   const d = parseYmd(cursor);
@@ -34,7 +33,7 @@ function weekStart(cursor) {
 }
 
 function hourLabel(h) {
-  const ampm = h >= 12 ? 'p' : 'a';
+  const ampm = h >= 12 && h < 24 ? 'p' : 'a';
   const hr = h % 12 || 12;
   return `${hr}${ampm}`;
 }
@@ -43,9 +42,10 @@ export default function Calendar() {
   const [view, setView] = useState('month');
   const [cursor, setCursor] = useState(today());
   const [data, setData] = useState({ occurrences: [], tasks: [], birthdays: [] });
-  const [creating, setCreating] = useState(null); // date string
+  const [creating, setCreating] = useState(null); // { date, time }
   const [editEvent, setEditEvent] = useState(null); // event object
   const [classInfo, setClassInfo] = useState(null); // occurrence object
+  const [err, setErr] = useState(null);
   // Next's useSearchParams is read-only (react-router's returned a
   // [params, setParams] pair), so clearing the param goes through the router.
   const params = useSearchParams();
@@ -54,7 +54,7 @@ export default function Calendar() {
   // Opened from a quick-action (?add=1): jump straight into "new appointment".
   useEffect(() => {
     if (params.get('add') === '1') {
-      setCreating(today());
+      setCreating({ date: today(), time: '' });
       // replace, not push: the quick-action shouldn't leave a back-button trap.
       router.replace('/calendar', { scroll: false });
     }
@@ -75,11 +75,21 @@ export default function Calendar() {
     return { start: cursor, end: cursor, days: [cursor] };
   }, [view, cursor]);
 
+  // Sequence-gated: flicking through months fires overlapping requests, and an
+  // older response landing last would repaint the calendar with the wrong
+  // range's data. Only the newest fetch may write state.
+  const loadSeq = useRef(0);
   function load() {
+    const seq = ++loadSeq.current;
     api
       .get(`/calendar?start=${range.start}&end=${range.end}`)
-      .then(setData)
-      .catch(() => setData({ occurrences: [], tasks: [], birthdays: [] }));
+      .then((d) => { if (seq === loadSeq.current) { setData(d); setErr(null); } })
+      .catch((e) => {
+        if (seq !== loadSeq.current) return;
+        // Silently blanking the grid made a failed fetch look like an empty
+        // month. Keep what's on screen and say what happened.
+        setErr(e.message);
+      });
   }
   useEffect(load, [range.start, range.end]);
 
@@ -92,7 +102,7 @@ export default function Calendar() {
   loadRef.current = load;
   useEffect(() => {
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-    let ws, closed = false;
+    let ws, closed = false, retry = null;
     const connect = () => {
       ws = new WebSocket(`${proto}://${location.host}/api/os/ws`);
       ws.onmessage = (e) => {
@@ -101,10 +111,13 @@ export default function Calendar() {
           loadRef.current();
         }
       };
-      ws.onclose = () => { if (!closed) setTimeout(connect, 2000); };
+      ws.onclose = () => { if (!closed) retry = setTimeout(connect, 2000); };
     };
     connect();
-    return () => { closed = true; ws?.close(); };
+    // The retry timer has to be cleared too: unmounting while a reconnect was
+    // already pending left the timer to fire afterwards and open a socket that
+    // nothing owned — which then reconnected forever on its own onclose.
+    return () => { closed = true; clearTimeout(retry); ws?.close(); };
   }, []);
 
   const byDate = useMemo(() => {
@@ -155,20 +168,44 @@ export default function Calendar() {
 
   function openOcc(o) {
     if (o.source_type === 'event') {
-      api.get(`/events/${o.source_id}`).then(setEditEvent);
+      // A deleted-underneath event 404s; say so instead of leaving a dead click.
+      api.get(`/events/${o.source_id}`).then(setEditEvent).catch((e) => setErr(e.message));
     } else {
       setClassInfo(o);
     }
   }
 
+  // Jump to a specific day (from "+N more", which used to open the new-event
+  // modal — so the hidden items stayed hidden).
+  function openDay(d) { setCursor(d); setView('day'); }
+
+  // ← / → step the view, T returns to today. Skipped while typing or while a
+  // modal owns the screen.
+  const anyModal = Boolean(creating || editEvent || classInfo);
+  useEffect(() => {
+    if (anyModal) return;
+    const onKey = (e) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const t = e.target;
+      if (t && (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName))) return;
+      if (e.key === 'ArrowLeft') { e.preventDefault(); navigate(-1); }
+      else if (e.key === 'ArrowRight') { e.preventDefault(); navigate(1); }
+      else if (e.key === 't' || e.key === 'T') { setCursor(today()); }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
+
   return (
     <section>
       <div className="page-head">
         <h1 className="page-title">Calendar</h1>
-        <Button onClick={() => setCreating(cursor)}>
+        <Button onClick={() => setCreating({ date: cursor, time: '' })}>
           ＋ Appointment
         </Button>
       </div>
+
+      {err && <div className="form-err">Couldn’t load the calendar — {err}</div>}
 
       <div className="cal-toolbar">
         <div className="cal-nav">
@@ -195,11 +232,17 @@ export default function Calendar() {
         <MonthGrid
           cursor={cursor}
           byDate={byDate}
-          onDay={(d) => setCreating(d)}
+          onDay={(d) => setCreating({ date: d, time: '' })}
+          onMore={openDay}
           onOcc={openOcc}
         />
       ) : (
-        <TimeGrid days={range.days} byDate={byDate} onDay={(d) => setCreating(d)} onOcc={openOcc} />
+        <TimeGrid
+          days={range.days}
+          byDate={byDate}
+          onSlot={(d, time) => setCreating({ date: d, time })}
+          onOcc={openOcc}
+        />
       )}
 
       <div className="cal-legend">
@@ -212,7 +255,8 @@ export default function Calendar() {
       {creating && (
         <Modal title="New appointment" onClose={() => setCreating(null)} wide>
           <EventForm
-            date={creating}
+            date={creating.date}
+            time={creating.time}
             onSaved={refresh}
             onClose={() => setCreating(null)}
             onDeleted={refresh}
@@ -236,7 +280,7 @@ export default function Calendar() {
           <div className="occ-detail">
             <p><b>{classInfo.date}</b> · {fmtTime(classInfo.start_time)}–{fmtTime(classInfo.end_time)}</p>
             {classInfo.location && <p>📍 {classInfo.location}</p>}
-            <p className="muted">Attendance: {classInfo.attendance_status}</p>
+            <p className="muted">Attendance: {classInfo.attendance_status || 'upcoming'}</p>
             <p className="note">Class meetings are generated from the term schedule.</p>
             <div className="form-actions">
               <span className="spacer" />
@@ -254,7 +298,7 @@ export default function Calendar() {
   );
 }
 
-function MonthGrid({ cursor, byDate, onDay, onOcc }) {
+function MonthGrid({ cursor, byDate, onDay, onMore, onOcc }) {
   const { monthIndex, cells } = monthMatrix(cursor);
   const todayStr = today();
   return (
@@ -269,12 +313,22 @@ function MonthGrid({ cursor, byDate, onDay, onOcc }) {
           const outside = parseYmd(d).getMonth() !== monthIndex;
           const items = byDate[d] || { occ: [], tasks: [], bdays: [] };
           const shown = items.occ.slice(0, 3);
-          const extra = items.occ.length - shown.length + items.tasks.length;
+          const shownTasks = items.tasks.slice(0, 2);
+          // Was `occ.length - shown.length + tasks.length`, which counted the
+          // tasks that ARE rendered — two visible tasks read as "+2 more".
+          const extra = (items.occ.length - shown.length) + (items.tasks.length - shownTasks.length);
           return (
             <div
               key={d}
               className={'month-cell' + (outside ? ' outside' : '') + (d === todayStr ? ' is-today' : '')}
+              role="button"
+              tabIndex={0}
+              aria-label={`${d} — ${items.occ.length} scheduled, ${items.tasks.length} tasks due`}
               onClick={() => onDay(d)}
+              onKeyDown={(e) => {
+                if (e.target !== e.currentTarget) return; // let chips handle their own keys
+                if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onDay(d); }
+              }}
             >
               <div className="mc-date">{parseYmd(d).getDate()}</div>
               {(items.bdays || []).map((b) => (
@@ -297,12 +351,26 @@ function MonthGrid({ cursor, byDate, onDay, onOcc }) {
                   {o.title}
                 </button>
               ))}
-              {items.tasks.slice(0, 2).map((t) => (
-                <div key={'t' + t.id} className={'chip chip-task prio-' + t.priority} title={t.title}>
-                  ⚑ {t.title}
+              {shownTasks.map((t) => (
+                // Completed tasks kept rendering as a plain "⚑ due" chip, so a
+                // finished task looked identical to an outstanding one.
+                <div
+                  key={'t' + t.id}
+                  className={'chip chip-task prio-' + t.priority + (t.status === 'done' ? ' is-done' : '')}
+                  title={t.status === 'done' ? `${t.title} — done` : t.title}
+                >
+                  {t.status === 'done' ? '✓' : '⚑'} {t.title}
                 </div>
               ))}
-              {extra > 0 && <div className="chip-more">+{extra} more</div>}
+              {extra > 0 && (
+                <button
+                  className="chip-more"
+                  onClick={(e) => { e.stopPropagation(); onMore(d); }}
+                  title="Open this day"
+                >
+                  +{extra} more
+                </button>
+              )}
             </div>
           );
         })}
@@ -311,11 +379,46 @@ function MonthGrid({ cursor, byDate, onDay, onOcc }) {
   );
 }
 
-function TimeGrid({ days, byDate, onDay, onOcc }) {
+function TimeGrid({ days, byDate, onSlot, onOcc }) {
   const todayStr = today();
   const template = `54px repeat(${days.length}, minmax(0, 1fr))`;
-  const gridHeight = HOUR_PX * (HOURS.length - 1);
-  const nowMin = new Date().getHours() * 60 + new Date().getMinutes();
+
+  // The now-line was computed once per render and then sat frozen — on a page
+  // left open it drifted hours out of date. Re-tick every half minute.
+  const [nowMin, setNowMin] = useState(() => {
+    const n = new Date();
+    return n.getHours() * 60 + n.getMinutes();
+  });
+  useEffect(() => {
+    const id = setInterval(() => {
+      const n = new Date();
+      setNowMin(n.getHours() * 60 + n.getMinutes());
+    }, 30000);
+    return () => clearInterval(id);
+  }, []);
+
+  // Widen the window to cover anything scheduled outside 7am–10pm, so an early
+  // or late event lands at its real position instead of being clamped to the
+  // top of the grid (or drawn past the bottom of it).
+  const { startHour, endHour } = useMemo(
+    () => hourBounds(days.flatMap((d) => byDate[d]?.occ || [])),
+    [days, byDate]
+  );
+
+  const hours = Array.from({ length: endHour - startHour + 1 }, (_, i) => startHour + i);
+  const gridHeight = HOUR_PX * (endHour - startHour);
+  const topOf = (min) => ((min - startHour * 60) / 60) * HOUR_PX;
+
+  // Clicking empty space now prefills the time you clicked (snapped to 30 min)
+  // rather than always opening a timeless appointment.
+  function slotFromClick(e, d) {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const min = startHour * 60 + ((e.clientY - rect.top) / HOUR_PX) * 60;
+    const snapped = Math.max(0, Math.min(23 * 60 + 30, Math.round(min / SNAP_MIN) * SNAP_MIN));
+    const hh = String(Math.floor(snapped / 60)).padStart(2, '0');
+    const mm = String(snapped % 60).padStart(2, '0');
+    onSlot(d, `${hh}:${mm}`);
+  }
 
   return (
     <div className="cal-time">
@@ -338,7 +441,7 @@ function TimeGrid({ days, byDate, onDay, onOcc }) {
           const items = byDate[d] || { occ: [], tasks: [], bdays: [] };
           const allday = items.occ.filter((o) => !o.start_time);
           return (
-            <div key={d} className="ad-cell" onClick={() => onDay(d)}>
+            <div key={d} className="ad-cell" onClick={() => onSlot(d, '')}>
               {(items.bdays || []).map((b) => (
                 <div
                   key={'b' + b.id}
@@ -362,45 +465,45 @@ function TimeGrid({ days, byDate, onDay, onOcc }) {
       </div>
 
       <div className="timegrid" style={{ gridTemplateColumns: template }}>
-        <div className="tg-gutter">
-          {HOURS.map((h) => (
-            <div key={h} className="tg-hour" style={{ height: HOUR_PX }}>
+        {/* Labels are absolutely placed on their own gridline; laying them out
+            as 46px boxes made the gutter one row taller than the columns. */}
+        <div className="tg-gutter" style={{ height: gridHeight }}>
+          {hours.map((h) => (
+            <div key={h} className="tg-hour" style={{ top: topOf(h * 60) }}>
               {hourLabel(h)}
             </div>
           ))}
         </div>
         {days.map((d) => {
-          const items = (byDate[d]?.occ || []).filter((o) => o.start_time);
+          const blocks = layoutDay(byDate[d]?.occ || []);
           return (
             <div
               key={d}
               className="tg-col"
-              style={{ height: gridHeight }}
-              onClick={() => onDay(d)}
+              style={{ height: gridHeight, backgroundSize: `100% ${HOUR_PX}px` }}
+              onClick={(e) => slotFromClick(e, d)}
             >
-              {d === todayStr && nowMin >= START_HOUR * 60 && nowMin <= END_HOUR * 60 && (
-                <div
-                  className="now-line"
-                  style={{ top: ((nowMin - START_HOUR * 60) / 60) * HOUR_PX }}
-                />
+              {d === todayStr && nowMin >= startHour * 60 && nowMin <= endHour * 60 && (
+                <div className="now-line" style={{ top: topOf(nowMin) }} />
               )}
-              {items.map((o) => {
-                const start = toMinutes(o.start_time);
-                const end = o.end_time ? toMinutes(o.end_time) : start + 50;
-                const top = Math.max(0, ((start - START_HOUR * 60) / 60) * HOUR_PX);
-                const height = Math.max(20, ((end - start) / 60) * HOUR_PX);
-                return (
-                  <button
-                    key={o.id}
-                    className={`event-block block-${o.source_type} cat-${o.category || ''}`}
-                    style={{ top, height }}
-                    onClick={(e) => { e.stopPropagation(); onOcc(o); }}
-                  >
-                    <span className="eb-title">{o.title}</span>
-                    <span className="eb-time">{fmtTime(o.start_time)}</span>
-                  </button>
-                );
-              })}
+              {blocks.map(({ o, start, end, col, cols }) => (
+                <button
+                  key={o.id}
+                  className={`event-block block-${o.source_type} cat-${o.category || ''}`}
+                  style={{
+                    top: topOf(start),
+                    height: Math.max(20, Math.min(end, endHour * 60) - start) / 60 * HOUR_PX,
+                    left: `calc(${(col / cols) * 100}% + 3px)`,
+                    width: `calc(${100 / cols}% - 6px)`,
+                    right: 'auto',
+                  }}
+                  onClick={(e) => { e.stopPropagation(); onOcc(o); }}
+                  title={`${o.title} · ${fmtTime(o.start_time)}${o.end_time ? `–${fmtTime(o.end_time)}` : ''}`}
+                >
+                  <span className="eb-title">{o.title}</span>
+                  <span className="eb-time">{fmtTime(o.start_time)}</span>
+                </button>
+              ))}
             </div>
           );
         })}

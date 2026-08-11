@@ -1,0 +1,775 @@
+/* ── Spidey Tracker pixel chrome ─────────────────────────────────────────────
+ *
+ * The spideytracker.com look, rebuilt as CSS (no Sony assets copied): stepped
+ * "bit-border" corners via clip-path — the exact polygon technique the site's
+ * .bit-border-2step/-3step classes use — teal frame chrome, ink outlines,
+ * icy-cyan plates, yellow CTA buttons, charcoal ticker, pixel type.
+ *
+ * Loaded into @layer tracker (after utilities, before osiris), so these rules
+ * outrank legacy component classes AND Tailwind arbitrary values without a
+ * single !important — and never touch the scoped OSIRIS console.
+ *
+ * The two bit-border recipes:
+ *  · PANELS (unclipped host): the element keeps no background of its own;
+ *    ::before paints the fill clipped to the stepped silhouette, ::after
+ *    paints the ink ring (evenodd: outer path + inner path in one polygon).
+ *    The host is NOT clipped, so absolutely-positioned children (dropdown
+ *    menus) can still overflow it.
+ *  · BUTTONS (clipped host): buttons never overflow, so the element itself is
+ *    clipped and only an ::after ink ring is added. Focus is shown by
+ *    recoloring the ring (a box-shadow focus ring would be clipped away).
+ */
+
+/* ═══ 0. Base type ═══
+ * legacy.css also declares body { font-size: 14px } and @layer legacy beats
+ * @layer base, so the videotext size bump has to live here in tracker. */
+body {
+  font-size: 16px; /* VT323 runs small; 16px reads like 13px system sans */
+}
+
+/* ═══ 1. Panels — 3-step bit-border ═══ */
+
+[data-slot='card'],
+[data-slot='dialog-content'],
+[data-slot='popover-content'],
+.bit3 {
+  --bit-s: 3px;
+  --bit-fill: var(--panel);
+  --bit-ink: var(--ink);
+  isolation: isolate;
+  border: none;
+  border-radius: 0;
+  background: none;
+  box-shadow: 0 14px 30px rgba(2, 8, 20, 0.55);
+  backdrop-filter: none;
+}
+
+/* `position` is deliberately NOT in the block above. The bit-border needs a
+ * positioned host, but this layer sits AFTER `utilities`, so a blanket
+ * `position: relative` here beat Tailwind's `fixed` on the Radix dialog: the
+ * modal fell back into normal document flow, `top: 50%` resolved against its
+ * static position instead of the viewport, and every tall form (Add person)
+ * rendered off the bottom of the window with nothing to scroll. Cards need
+ * `relative`; the primitives already position themselves (dialog = viewport
+ * fixed, popover = Floating-UI absolute via inline style), so leave them be. */
+[data-slot='card'],
+.bit3 {
+  position: relative;
+}
+
+[data-slot='card']::before,
+[data-slot='dialog-content']::before,
+[data-slot='popover-content']::before,
+.bit3::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: var(--bit-fill);
+  clip-path: polygon(
+    0 calc(2 * var(--bit-s)),
+    var(--bit-s) calc(2 * var(--bit-s)),
+    var(--bit-s) var(--bit-s),
+    calc(2 * var(--bit-s)) var(--bit-s),
+    calc(2 * var(--bit-s)) 0,
+    calc(100% - 2 * var(--bit-s)) 0,
+    calc(100% - 2 * var(--bit-s)) var(--bit-s),
+    calc(100% - var(--bit-s)) var(--bit-s),
+    calc(100% - var(--bit-s)) calc(2 * var(--bit-s)),
+    100% calc(2 * var(--bit-s)),
+    100% calc(100% - 2 * var(--bit-s)),
+    calc(100% - var(--bit-s)) calc(100% - 2 * var(--bit-s)),
+    calc(100% - var(--bit-s)) calc(100% - var(--bit-s)),
+    calc(100% - 2 * var(--bit-s)) calc(100% - var(--bit-s)),
+    calc(100% - 2 * var(--bit-s)) 100%,
+    calc(2 * var(--bit-s)) 100%,
+    calc(2 * var(--bit-s)) calc(100% - var(--bit-s)),
+    var(--bit-s) calc(100% - var(--bit-s)),
+    var(--bit-s) calc(100% - 2 * var(--bit-s)),
+    0 calc(100% - 2 * var(--bit-s))
+  );
+}
+
+/* The ink ring: outer stepped path + inner stepped path in one evenodd
+ * polygon — the band between them fills, the middle stays open. Sits on TOP
+ * (z 3, pointer-events none) exactly like the site's __border layers. */
+[data-slot='card']::after,
+[data-slot='dialog-content']::after,
+[data-slot='popover-content']::after,
+.bit3::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  pointer-events: none;
+  background: var(--bit-ink);
+  clip-path: polygon(
+    evenodd,
+    0 calc(2 * var(--bit-s)),
+    var(--bit-s) calc(2 * var(--bit-s)),
+    var(--bit-s) var(--bit-s),
+    calc(2 * var(--bit-s)) var(--bit-s),
+    calc(2 * var(--bit-s)) 0,
+    calc(100% - 2 * var(--bit-s)) 0,
+    calc(100% - 2 * var(--bit-s)) var(--bit-s),
+    calc(100% - var(--bit-s)) var(--bit-s),
+    calc(100% - var(--bit-s)) calc(2 * var(--bit-s)),
+    100% calc(2 * var(--bit-s)),
+    100% calc(100% - 2 * var(--bit-s)),
+    calc(100% - var(--bit-s)) calc(100% - 2 * var(--bit-s)),
+    calc(100% - var(--bit-s)) calc(100% - var(--bit-s)),
+    calc(100% - 2 * var(--bit-s)) calc(100% - var(--bit-s)),
+    calc(100% - 2 * var(--bit-s)) 100%,
+    calc(2 * var(--bit-s)) 100%,
+    calc(2 * var(--bit-s)) calc(100% - var(--bit-s)),
+    var(--bit-s) calc(100% - var(--bit-s)),
+    var(--bit-s) calc(100% - 2 * var(--bit-s)),
+    0 calc(100% - 2 * var(--bit-s)),
+    calc(2 * var(--bit-s)) var(--bit-s),
+    calc(100% - 2 * var(--bit-s)) var(--bit-s),
+    calc(100% - 2 * var(--bit-s)) calc(2 * var(--bit-s)),
+    calc(100% - var(--bit-s)) calc(2 * var(--bit-s)),
+    calc(100% - var(--bit-s)) calc(100% - 2 * var(--bit-s)),
+    calc(100% - 2 * var(--bit-s)) calc(100% - 2 * var(--bit-s)),
+    calc(100% - 2 * var(--bit-s)) calc(100% - var(--bit-s)),
+    calc(2 * var(--bit-s)) calc(100% - var(--bit-s)),
+    calc(2 * var(--bit-s)) calc(100% - 2 * var(--bit-s)),
+    var(--bit-s) calc(100% - 2 * var(--bit-s)),
+    var(--bit-s) calc(2 * var(--bit-s)),
+    calc(2 * var(--bit-s)) calc(2 * var(--bit-s))
+  );
+}
+
+/* Dialogs float over everything — give them the solid navy so nothing bleeds. */
+[data-slot='dialog-content'] {
+  --bit-fill: var(--panel-solid);
+}
+
+/* ═══ 2. Buttons — 2-step bit-border, site button plates ═══ */
+
+[data-slot='button'],
+.bit2 {
+  --bit-s: 2px;
+  --bit-ink: var(--ink);
+  position: relative;
+  border: none;
+  border-radius: 0;
+  font-family: var(--mono);
+  font-size: 15px;
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+  line-height: 1.1;
+  clip-path: polygon(
+    0 var(--bit-s),
+    var(--bit-s) var(--bit-s),
+    var(--bit-s) 0,
+    calc(100% - var(--bit-s)) 0,
+    calc(100% - var(--bit-s)) var(--bit-s),
+    100% var(--bit-s),
+    100% calc(100% - var(--bit-s)),
+    calc(100% - var(--bit-s)) calc(100% - var(--bit-s)),
+    calc(100% - var(--bit-s)) 100%,
+    var(--bit-s) 100%,
+    var(--bit-s) calc(100% - var(--bit-s)),
+    0 calc(100% - var(--bit-s))
+  );
+}
+
+[data-slot='button']::after,
+.bit2::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: var(--bit-ink);
+  transition: background 120ms;
+  clip-path: polygon(
+    evenodd,
+    0 var(--bit-s),
+    var(--bit-s) var(--bit-s),
+    var(--bit-s) 0,
+    calc(100% - var(--bit-s)) 0,
+    calc(100% - var(--bit-s)) var(--bit-s),
+    100% var(--bit-s),
+    100% calc(100% - var(--bit-s)),
+    calc(100% - var(--bit-s)) calc(100% - var(--bit-s)),
+    calc(100% - var(--bit-s)) 100%,
+    var(--bit-s) 100%,
+    var(--bit-s) calc(100% - var(--bit-s)),
+    0 calc(100% - var(--bit-s)),
+    var(--bit-s) var(--bit-s),
+    calc(100% - var(--bit-s)) var(--bit-s),
+    calc(100% - var(--bit-s)) calc(100% - var(--bit-s)),
+    var(--bit-s) calc(100% - var(--bit-s))
+  );
+}
+
+/* The clip-path eats box-shadow focus rings — recolor the ink ring instead. */
+[data-slot='button']:focus-visible::after,
+.bit2:focus-visible::after {
+  background: var(--gold);
+}
+
+/* Variant plates, straight off the site's button sprites. */
+[data-slot='button'][data-variant='default'] {
+  background: linear-gradient(180deg, var(--cta) 0%, var(--cta-2) 100%);
+  color: var(--ink);
+  font-weight: 700;
+  text-shadow: none;
+  box-shadow: none;
+}
+[data-slot='button'][data-variant='default']:hover {
+  filter: brightness(1.07);
+  transform: translateY(-1px);
+}
+[data-slot='button'][data-variant='default']:active {
+  transform: translateY(0);
+  filter: brightness(0.97);
+}
+
+[data-slot='button'][data-variant='secondary'] {
+  background: linear-gradient(180deg, #ffffff 0%, #d9e8f5 100%);
+  color: var(--ink);
+}
+[data-slot='button'][data-variant='secondary']:hover {
+  filter: brightness(1.04);
+}
+
+[data-slot='button'][data-variant='ghost'] {
+  background: rgba(14, 28, 59, 0.6);
+  color: var(--gold);
+  --bit-ink: rgba(150, 224, 247, 0.5);
+}
+[data-slot='button'][data-variant='ghost']:hover {
+  background: rgba(22, 41, 79, 0.9);
+  color: #ffffff;
+}
+
+[data-slot='button'][data-variant='destructive'] {
+  background: linear-gradient(180deg, #ff6a5f 0%, var(--accent) 100%);
+  color: #ffffff;
+  text-shadow: 1px 1px 0 rgba(30, 30, 20, 0.5);
+}
+[data-slot='button'][data-variant='destructive']:hover {
+  filter: brightness(1.07);
+}
+
+[data-slot='button'][data-variant='outline'] {
+  background: var(--panel-solid);
+  color: var(--gold);
+  --bit-ink: rgba(150, 224, 247, 0.5);
+}
+[data-slot='button'][data-variant='outline']:hover {
+  background: var(--panel-2);
+}
+
+[data-slot='button'][data-size='sm'] {
+  font-size: 13.5px;
+}
+
+/* ═══ 3. Inputs — square videotext fields ═══ */
+
+.field input,
+.field select,
+.field textarea,
+.chip-input > input,
+[data-slot='input'],
+[data-slot='textarea'],
+[data-slot='select-trigger'] {
+  background: #081426;
+  border: 2px solid rgba(150, 224, 247, 0.35);
+  border-radius: 0;
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 16px;
+}
+.field input:focus,
+.field select:focus,
+.field textarea:focus,
+.chip-input > input:focus,
+[data-slot='input']:focus,
+[data-slot='textarea']:focus,
+[data-slot='select-trigger']:focus {
+  outline: none;
+  border-color: var(--gold);
+  box-shadow: 0 0 0 2px rgba(150, 224, 247, 0.22);
+}
+
+::selection {
+  background: rgba(150, 224, 247, 0.4);
+  color: #ffffff;
+}
+
+/* ═══ 4. The shell — teal frame sidebar, steel topbar, ruler ticks ═══ */
+
+.sidebar {
+  background: linear-gradient(180deg, var(--frame) 0%, var(--frame-2) 66%, var(--frame-deep) 100%);
+  border-right: 3px solid var(--ink);
+  box-shadow: inset 1px 0 0 rgba(255, 255, 255, 0.28), inset -1px 0 0 rgba(255, 255, 255, 0.14);
+  backdrop-filter: none;
+  padding: 14px 12px 12px;
+}
+
+/* Vertical measure — the site's ruler strip, as ink ticks down the right edge. */
+.sidebar::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: 0;
+  width: 7px;
+  pointer-events: none;
+  background:
+    repeating-linear-gradient(180deg, rgba(30, 30, 20, 0.5) 0 1px, transparent 1px 7px),
+    repeating-linear-gradient(180deg, rgba(30, 30, 20, 0.5) 0 2px, transparent 2px 35px);
+  opacity: 0.55;
+}
+
+.brand {
+  position: relative;
+  isolation: isolate;
+  border: 2px solid var(--ink);
+  border-bottom-width: 3px;
+  background: linear-gradient(180deg, var(--panel-2), var(--panel-solid));
+  box-shadow: inset 0 1px 0 rgba(150, 224, 247, 0.25);
+  padding: 8px 10px;
+  margin: 0 0 12px;
+  gap: 8px;
+  font-family: var(--pixel);
+  font-size: 19px;
+  letter-spacing: 1px;
+}
+.brand-logo {
+  width: 26px;
+  height: 26px;
+  animation: none;
+  filter: drop-shadow(1px 1px 0 var(--ink));
+}
+.brand-word {
+  background: none;
+  -webkit-background-clip: initial;
+  background-clip: initial;
+  color: #ffffff;
+  font-weight: 800;
+  text-shadow: 2px 2px 0 var(--ink);
+}
+/* The site wordmark's twin red dots, docked after the brand word. */
+.brand::after {
+  content: '';
+  width: 18px;
+  height: 8px;
+  margin-left: 2px;
+  background:
+    radial-gradient(circle 3.5px at 4px 4px, var(--accent) 97%, transparent),
+    radial-gradient(circle 3.5px at 14px 4px, var(--accent) 97%, transparent);
+  filter: drop-shadow(1px 1px 0 var(--ink));
+}
+
+.nav-item {
+  font-family: var(--mono);
+  font-size: 17px;
+  line-height: 1.15;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  color: rgba(10, 26, 44, 0.82);
+  border-left: none;
+  border-radius: 0;
+  padding: 6px 12px;
+  transition: background 0.12s, color 0.12s;
+}
+.nav-item:hover {
+  background: rgba(255, 255, 255, 0.28);
+  color: var(--ink);
+}
+.nav-item.active {
+  background: linear-gradient(180deg, #d8f1ff 0%, var(--plate) 100%);
+  color: var(--ink);
+  border-left: none;
+  box-shadow: inset 0 0 0 2px var(--ink);
+}
+.nav-item.sub {
+  padding-left: 26px;
+  font-size: 16px;
+}
+
+.nav-group-head {
+  font-family: var(--pixel);
+  font-weight: 600;
+  font-size: 10px;
+  letter-spacing: 1.5px;
+  color: rgba(14, 28, 59, 0.85);
+  padding: 9px 12px 4px;
+}
+.nav-group-head:hover,
+.nav-group-head.holds-active {
+  color: #ffffff;
+  text-shadow: 1px 1px 0 rgba(30, 30, 20, 0.6);
+}
+.nav-group-head .pin {
+  margin-right: 5px;
+  flex: none;
+  filter: drop-shadow(1px 1px 0 rgba(30, 30, 20, 0.45));
+}
+
+.nav-settings {
+  border-top: 2px solid rgba(30, 30, 20, 0.4);
+  border-radius: 0;
+}
+
+.sidebar-foot {
+  font-family: var(--mono);
+  font-size: 14px;
+  color: rgba(14, 28, 59, 0.8);
+  padding: 8px 4px 2px;
+}
+
+/* Topbar — the deep-steel band across the top of the map frame. */
+.topbar {
+  background: linear-gradient(180deg, var(--frame-2) 0%, var(--frame-deep) 100%);
+  border-bottom: 3px solid var(--ink);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22);
+  padding: 9px 20px;
+  backdrop-filter: none;
+}
+/* Horizontal measure ticks along the topbar's bottom edge. */
+.topbar::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 6px;
+  pointer-events: none;
+  background:
+    repeating-linear-gradient(90deg, rgba(167, 225, 255, 0.5) 0 1px, transparent 1px 8px),
+    repeating-linear-gradient(90deg, rgba(167, 225, 255, 0.5) 0 2px, transparent 2px 40px);
+  opacity: 0.4;
+}
+
+/* Centered SPIDEY ◉◉ TRACKER wordmark plate (decorative, added in layout). */
+.tracker-wordmark {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  pointer-events: none;
+  font-family: var(--pixel);
+  font-weight: 700;
+  font-size: 15px;
+  letter-spacing: 3px;
+  color: #ffffff;
+  text-shadow: 2px 2px 0 var(--ink);
+  white-space: nowrap;
+}
+.tracker-wordmark .tw-dots {
+  display: inline-flex;
+  gap: 4px;
+}
+.tracker-wordmark .tw-dots i {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #ff8f86, var(--accent) 70%);
+  box-shadow: 0 0 0 2px var(--ink);
+  animation: tw-blink 2.4s steps(1) infinite;
+}
+.tracker-wordmark .tw-dots i:last-child {
+  animation-delay: 1.2s;
+}
+@keyframes tw-blink {
+  0%, 100% { filter: brightness(1); }
+  50% { filter: brightness(1.55); }
+}
+@media (max-width: 1180px) {
+  .tracker-wordmark { display: none; }
+}
+
+/* Spidey jump — the site's corner eyes-plate button. */
+.jarvis-jump {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  background: linear-gradient(180deg, #ffffff 0%, #d9e8f5 100%);
+  color: var(--ink);
+  border: 2px solid var(--ink);
+  border-radius: 0;
+  font-family: var(--mono);
+  font-size: 15px;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  padding: 4px 10px;
+  text-decoration: none;
+  transition: transform 0.12s, filter 0.12s;
+}
+.jarvis-jump:hover {
+  filter: brightness(1.05);
+  transform: translateY(-1px);
+  color: var(--ink);
+  background: linear-gradient(180deg, #ffffff 0%, #d9e8f5 100%);
+}
+.jarvis-jump .jj-diamond {
+  color: var(--accent);
+}
+
+/* ═══ 5. Type — pixel headings, panel titles ═══ */
+
+.page-title {
+  font-family: var(--pixel);
+  font-weight: 600;
+  font-size: 21px;
+  letter-spacing: 1.5px;
+  text-transform: uppercase;
+  color: #ffffff;
+  text-shadow: 2px 2px 0 rgba(30, 30, 20, 0.9);
+}
+
+/* ═══ 6. Small parts — tags, chips, dots, counts ═══ */
+
+.tag {
+  border-radius: 0;
+  border-width: 2px;
+  font-size: 13px;
+  letter-spacing: 0.5px;
+}
+.chip,
+.chip-event,
+.chip-task,
+.chip-bday,
+.ptag,
+.chip-tag,
+.picker-chip,
+.env-block,
+.count-neutral,
+.panel-title .count {
+  border-radius: 0;
+}
+.prio {
+  border-radius: 1px;
+  box-shadow: 0 0 0 2px rgba(30, 30, 20, 0.55);
+  width: 7px;
+  height: 7px;
+}
+.ember-glow {
+  background: radial-gradient(ellipse at center, rgba(126, 207, 244, 0.1), transparent 68%);
+}
+
+/* ═══ 7. Ticker — the charcoal marquee plate ═══ */
+
+.tracker-ticker {
+  position: relative;
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+  height: 34px;
+  margin-bottom: 12px;
+  background: linear-gradient(180deg, var(--charcoal-2) 0%, var(--charcoal) 55%);
+  box-shadow: inset 0 0 0 2px var(--ink), inset 0 3px 0 rgba(255, 255, 255, 0.07);
+}
+.tracker-ticker .tt-track {
+  display: inline-flex;
+  align-items: center;
+  min-width: max-content;
+  white-space: nowrap;
+  font-family: var(--mono);
+  font-size: 19px;
+  text-transform: uppercase;
+  color: var(--gold);
+  animation: tt-scroll 60s linear infinite;
+  will-change: transform;
+}
+.tracker-ticker:hover .tt-track {
+  animation-play-state: paused;
+}
+.tracker-ticker .tt-sep {
+  padding: 0 16px;
+  color: var(--accent);
+  font-size: 13px;
+}
+@keyframes tt-scroll {
+  to { transform: translateX(-50%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tracker-ticker .tt-track { animation: none; }
+}
+
+/* ═══ 8. Chrome-wide bits — scrollbars, corner web ═══ */
+
+::-webkit-scrollbar {
+  width: 13px;
+  height: 13px;
+}
+::-webkit-scrollbar-track {
+  background: #071426;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--frame);
+  border: 2px solid var(--ink);
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--plate-2);
+}
+::-webkit-scrollbar-corner {
+  background: #071426;
+}
+
+/* The radar web — centered BEHIND the spider push-to-talk button so it decorates
+ * the corner the user already clicks instead of floating over page text.
+ * The orb is 64px at right/bottom 14px (center 46px,46px); at 110px the web's
+ * edges bleed off the corner like the site's radar does.
+ * z-index MUST be -1: at z 0 this fixed element comes after <main> in DOM
+ * order and paints OVER panel text (the original "it's in the way" bug); at
+ * -1 it drops below .app's content but stays above the body backdrop. */
+.corner-web {
+  position: fixed;
+  right: -9px;
+  bottom: -9px;
+  z-index: -1;
+  pointer-events: none;
+  opacity: 0.4;
+}
+@media (max-width: 1000px) {
+  .corner-web { display: none; }
+}
+
+/* ═══ Today masonry (v0.109.0, user-pointed fix) ═══
+ * A CSS grid row is as tall as its tallest card, so a short card left a huge
+ * blank band under itself before the next row started ("do you see that giant
+ * gap between the two tiles?"). Multi-column flow packs each card directly
+ * under the one above it — same cards, same widths, same 16px gutters,
+ * natural heights, no row bands. Lives in the TRACKER layer on purpose:
+ * Tailwind's own `.grid` utility (display:grid, @layer utilities) outranks
+ * anything in @layer legacy, so the display:block override must sit above
+ * utilities to win. */
+.grid.today-masonry {
+  display: block;
+  columns: 320px;
+  column-gap: 16px;
+}
+.grid.today-masonry > * {
+  break-inside: avoid;
+  margin-bottom: 16px;
+}
+.grid.today-masonry > .news-card {
+  column-span: all; /* news keeps its full-width row at the top */
+}
+
+/* ── Lock screen ─────────────────────────────────────────────────────────────
+ *
+ * Covers everything. z-index sits above the sidebar, the voice orb, the command
+ * palette and any modal — a lock with something floating over it is not a lock.
+ *
+ * `position: fixed` + `inset: 0` rather than a full-height block: the overlay
+ * must not scroll away, and must not depend on the layout underneath it having
+ * any particular height (it is mounted at the shell root, above the router). */
+.lockscreen {
+  position: fixed;
+  inset: 0;
+  z-index: 9000;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: color-mix(in srgb, var(--panel, #0e1c3b) 92%, black);
+  /* Frosted rather than opaque so it reads as "your app, covered" instead of a
+   * separate page — and so nothing behind it is legible. */
+  backdrop-filter: blur(14px) saturate(0.6);
+}
+
+.lockscreen-panel {
+  width: min(420px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 26px 24px;
+  background: var(--panel, #0e1c3b);
+  border: 2px solid var(--frame, #3997bb);
+  color: var(--fg, #e8f4ff);
+  text-align: center;
+}
+
+.lockscreen-title {
+  font-family: 'Bitcount Prop Single', ui-monospace, monospace;
+  font-size: 22px;
+  letter-spacing: 0.06em;
+  color: var(--frame, #3997bb);
+}
+
+.lockscreen-cam {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  overflow: hidden;
+  border: 2px solid color-mix(in srgb, var(--frame, #3997bb) 50%, transparent);
+  background: #000;
+  opacity: 0.35;
+  transition: opacity 160ms ease;
+}
+.lockscreen-cam.live { opacity: 1; }
+.lockscreen-cam video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  /* Mirrored: an unmirrored self-view is disorienting to line yourself up in.
+   * Cosmetic only — the signature is computed from the raw frame, and pairwise
+   * distances are unchanged by a flip anyway. */
+  transform: scaleX(-1);
+}
+
+/* Sweeping scan line, purely to signal "working" during the few seconds of
+ * face capture. Honest feedback: it only runs while frames are being read. */
+.lockscreen-scanline {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: var(--frame, #3997bb);
+  box-shadow: 0 0 10px var(--frame, #3997bb);
+  animation: lockscreen-sweep 1.8s linear infinite;
+}
+@keyframes lockscreen-sweep {
+  0%   { top: 0; opacity: 0; }
+  10%  { opacity: 1; }
+  90%  { opacity: 1; }
+  100% { top: 100%; opacity: 0; }
+}
+/* Respect a reduced-motion preference: the sweep is decoration, and a moving
+ * bar is exactly the kind of thing that setting exists to stop. */
+@media (prefers-reduced-motion: reduce) {
+  .lockscreen-scanline { animation: none; opacity: 0.6; top: 50%; }
+}
+
+.lockscreen-note { font-size: 14px; opacity: 0.85; min-height: 1.2em; }
+.lockscreen-error { font-size: 13px; color: var(--danger, #ff4655); }
+
+.lockscreen-retry {
+  align-self: center;
+  padding: 6px 14px;
+  font: inherit;
+  color: var(--frame, #3997bb);
+  background: transparent;
+  border: 1px solid color-mix(in srgb, var(--frame, #3997bb) 60%, transparent);
+  cursor: pointer;
+}
+
+.lockscreen-form { display: flex; flex-direction: column; gap: 8px; text-align: left; }
+.lockscreen-form label { font-size: 12px; letter-spacing: 0.08em; text-transform: uppercase; opacity: 0.7; }
+.lockscreen-form input {
+  padding: 10px 12px;
+  font: inherit;
+  color: var(--fg, #e8f4ff);
+  background: color-mix(in srgb, var(--ink, #1e1e14) 60%, transparent);
+  border: 1px solid color-mix(in srgb, var(--frame, #3997bb) 45%, transparent);
+}
+.lockscreen-form input:focus { outline: 2px solid var(--frame, #3997bb); outline-offset: 1px; }
+.lockscreen-form button {
+  padding: 10px 12px;
+  font: inherit;
+  color: var(--ink, #1e1e14);
+  background: var(--cta, #ffd23f);
+  border: 0;
+  cursor: pointer;
+}
+.lockscreen-form button:disabled { opacity: 0.5; cursor: default; }

@@ -2,19 +2,24 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { api } from '@/lib/api';
+import { SpiderMarkPaths } from '@/components/spiderMark';
 import './voiceorb.css';
-// holoRenderer pulls in three.js (~500KB) — dynamically imported below so it
-// lands in its own chunk and never blocks first paint. The orb only appears
-// once /os/health resolves (voice on), which is after paint anyway.
 
-// The HQ/OS voice orb — persistent, bottom-right, on every page. Rendered as
-// a floating mini Jarvis head (same renderer as /jarvis, mini mode) that
-// tracks the cursor. Click to arm the mic, click again = kill switch; he
-// glows while listening and his mouth moves with the voice. States: off ·
-// connecting · idle (armed, waiting for the wake word) · listening ·
-// thinking · speaking. Audio: 16k PCM out over /api/os/voice, TTS PCM back
-// in; barge-in stop cuts playback instantly. Every failure surfaces in a
-// visible bubble — never tooltip-only.
+// The HQ/OS voice control — a spider-emblem button, persistent bottom-right
+// on every page (the 3D mini head it replaced lives on at /jarvis).
+// ONE BOOLEAN, by user decree (v0.102.0): the emblem is a mic TOGGLE.
+//   · OFF → click → ON (armed, hands-free listening for "Spidey");
+//   · ON (any state — idle/listening/thinking/speaking) → click → fully OFF.
+// Nothing else. Talking to him is the wake word's job (saying "Spidey"
+// interrupts her mid-reply too); the button only answers "is the mic live?".
+// The old scheme (click = talk-now manual wake, double-click = off) read as
+// "the button doesn't turn her off" — a single click ARMED her. Gone.
+// States: off · connecting · idle (armed, standing by) · listening ·
+// thinking · speaking — all drawn on the emblem (glow ring, pulse). The
+// audio level rides a CSS var so the listening glow breathes with the voice.
+// Audio: 16k PCM out over /api/os/voice, TTS PCM back in; barge-in stop cuts
+// playback instantly. Every failure surfaces in a visible bubble — never
+// tooltip-only.
 
 const FRAME = 1280; // 80ms @ 16k
 
@@ -50,13 +55,25 @@ registerProcessor('hq-pcm-down', PcmDown);
 `;
 
 const STATE_TIP = {
-  off: 'Voice off — click to arm the mic',
+  off: 'Mic off — click to turn on',
   connecting: 'Connecting…',
-  idle: (w) => `Mic live — say “${w}” (click to kill)`,
-  listening: 'Listening…',
-  thinking: 'Thinking…',
-  speaking: 'Speaking — say the wake word to interrupt',
+  idle: (w) => `Mic on — standing by for “${w}”. Click to turn off.`,
+  listening: (w) => `Listening — click to turn the mic off. Say “${w}” to restart.`,
+  thinking: 'Thinking — click to turn the mic off. Say her name to interrupt.',
+  speaking: 'Speaking — click to turn the mic off. Say her name to interrupt.',
 };
+
+// The spider emblem — shared mark (components/spiderMark.jsx), filled on
+// currentColor so the CSS state rules drive it.
+function SpiderEmblem() {
+  return (
+    <svg className="voice-emblem" viewBox="0 0 32 32" aria-hidden="true">
+      <g fill="currentColor">
+        <SpiderMarkPaths />
+      </g>
+    </svg>
+  );
+}
 
 function micErrorText(e) {
   if (e.name === 'NotAllowedError' || e.name === 'PermissionDeniedError') {
@@ -72,7 +89,7 @@ function micErrorText(e) {
 }
 
 // Hands-free preference: when on, the mic auto-arms on load so Jarvis is
-// always listening for his name — no click needed. Default ON (the user asked
+// always listening for her name — no click needed. Default ON (the user asked
 // for it). Persisted in localStorage; a Settings toggle flips it live via the
 // 'hq-handsfree' event.
 // Guarded for the server: Next prerenders even 'use client' pages at build
@@ -84,13 +101,11 @@ export const handsFreeOn = () =>
 
 export default function VoiceOrb() {
   const [health, setHealth] = useState(null); // { voice, voice_running }
-  const [wakeWord, setWakeWord] = useState('jarvis');
+  const [wakeWord, setWakeWord] = useState('ice');
   const [state, setState] = useState('off');
   const [bubble, setBubble] = useState(null); // { text, kind: 'info' | 'error' }
   const rig = useRef(null); // { ws, ctx, stream, node, analyser, ttsAnalyser, lvlTimer, sources, nextTime, endTimer, meta, opened }
   const btnRef = useRef(null);
-  const canvasRef = useRef(null);
-  const faceRef = useRef(null);
   const stateRef = useRef('off');
   const bubbleTimer = useRef(null);
   const userKilled = useRef(false); // explicit kill click — don't auto-re-arm until reload/re-enable
@@ -117,47 +132,11 @@ export default function VoiceOrb() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [health]);
 
-  // The mini head: three.js is dynamically imported here (its own chunk) so it
-  // never blocks first paint. Created once the canvas exists and voice is on;
-  // it stares at the cursor from its corner.
-  useEffect(() => {
-    if (!health?.voice || !canvasRef.current || faceRef.current) return;
-    let disposed = false;
-    let cleanup = () => {};
-    import('../jarvis/holoRenderer.js').then(({ HoloFace }) => {
-      if (disposed || !canvasRef.current) return;
-      const r = new HoloFace(canvasRef.current, { theme: health.face_theme || 'ember', mini: true });
-      faceRef.current = r;
-      const ro = new ResizeObserver(() => r.resize());
-      ro.observe(canvasRef.current);
-      const onMove = (e) => {
-        // Normalize by the FULL viewport: the orb sits in a corner, so dividing
-        // by half the screen saturated at ±1 almost immediately and the head
-        // looked frozen. This keeps the whole screen inside the useful range.
-        const rect = canvasRef.current.getBoundingClientRect();
-        const cx = rect.left + rect.width / 2, cy = rect.top + rect.height / 2;
-        r.setPointer(
-          Math.max(-1, Math.min(1, (e.clientX - cx) / (window.innerWidth * 0.55))),
-          Math.max(-1, Math.min(1, (e.clientY - cy) / (window.innerHeight * 0.55)))
-        );
-      };
-      window.addEventListener('pointermove', onMove);
-      cleanup = () => {
-        ro.disconnect();
-        window.removeEventListener('pointermove', onMove);
-        r.dispose();
-        faceRef.current = null;
-      };
-    }).catch(() => {});
-    return () => { disposed = true; cleanup(); };
-  }, [health]);
-
-  // voice state -> face state
+  // voice state → CSS: the emblem's class does the styling; the level var
+  // resets when the mic goes cold so no stale glow lingers.
   useEffect(() => {
     stateRef.current = state;
-    const map = { off: 'idle', connecting: 'thinking', idle: 'idle', listening: 'listening', thinking: 'thinking', speaking: 'speaking' };
-    faceRef.current?.setState(map[state] || 'idle');
-    if (state === 'off') faceRef.current?.setLevel(0);
+    if (state === 'off') btnRef.current?.style.setProperty('--lvl', '0');
   }, [state]);
 
   function say(text, kind = 'info', ms = 4500) {
@@ -225,7 +204,7 @@ export default function VoiceOrb() {
         let sum = 0;
         for (let i = 0; i < lvlBuf.length; i++) { const v = (lvlBuf[i] - 128) / 128; sum += v * v; }
         const lvl = Math.min(1, Math.sqrt(sum / lvlBuf.length) * 4);
-        faceRef.current?.setLevel(lvl);
+        btnRef.current?.style.setProperty('--lvl', lvl.toFixed(3)); // glow breathes with the voice
       }, 90);
 
       node.port.onmessage = (e) => {
@@ -293,7 +272,7 @@ export default function VoiceOrb() {
   function cleanup(r) {
     stopPlayback(r);
     clearInterval(r.lvlTimer);
-    faceRef.current?.setLevel(0);
+    btnRef.current?.style.setProperty('--lvl', '0');
     try { r.node?.disconnect(); } catch { /* fine */ }
     try { r.stream?.getTracks().forEach((t) => t.stop()); } catch { /* fine */ }
     try { r.ctx?.close(); } catch { /* fine */ }
@@ -308,6 +287,20 @@ export default function VoiceOrb() {
     try { r.ws.close(); } catch { /* fine */ }
     cleanup(r);
     setState('off');
+  }
+
+  // ONE BOOLEAN: click toggles the mic. Off → arm; any live state → fully off
+  // (kill switch semantics — mic closed, agent run aborted, no auto-re-arm
+  // until the user clicks again). A short cooldown swallows the second click
+  // of a muscle-memory double-click, which would otherwise flip her straight
+  // back on and read as "the button doesn't turn her off".
+  const lastToggle = useRef(0);
+  function onClick() {
+    const now = Date.now();
+    if (now - lastToggle.current < 450) return;
+    lastToggle.current = now;
+    if (state === 'off') arm();
+    else disarm({ byUser: true });
   }
 
   if (!health?.voice) return null;
@@ -325,9 +318,10 @@ export default function VoiceOrb() {
         className={`voice-orb ${state}`}
         title={tip}
         aria-label={tip}
-        onClick={() => (state === 'off' ? arm() : disarm({ byUser: true }))}
+        onClick={onClick}
       >
-        <canvas ref={canvasRef} className="voice-orb-face" />
+        <span className="voice-orb-ring" aria-hidden="true" />
+        <SpiderEmblem />
       </button>
     </>
   );

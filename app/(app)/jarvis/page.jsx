@@ -13,7 +13,7 @@ import { Card } from '@/components/ui/card';
 // holoRenderer.js are not this migration's business.
 const Jarvis = dynamic(() => import('@/components/jarvis/Jarvis'), {
   ssr: false,
-  loading: () => <Card className="text-muted-foreground" style={{ margin: 24 }}>Waking Jarvis…</Card>,
+  loading: () => <Card className="text-muted-foreground" style={{ margin: 24 }}>Waking Spidey…</Card>,
 });
 
 export default function Page() {

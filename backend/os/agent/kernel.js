@@ -14,7 +14,7 @@
 //
 // Sessions are in-memory (restart clears pending confirmations; the UI says so).
 import { randomUUID } from 'node:crypto';
-import { runAgentTurn, LlmUnavailableError, TOOL_PREFIX } from '../llm/client.js';
+import { runAgentTurn, LlmUnavailableError, TOOL_PREFIX, getWarmSession, peekWarmSession } from '../llm/client.js';
 import { toolByName, summarizeAction } from './tools.js';
 import { buildSystemPrompt } from './context.js';
 import { decideWebUse } from './webgate.js';
@@ -22,6 +22,7 @@ import { isAutoTool, getOsConfig } from '../config.js';
 import { buildActive } from '../protocols.js';
 import { emit } from '../events.js';
 import { broadcast } from '../ws.js';
+import { startTrace } from '../trace.js';
 import { singleton } from '../../runtime.js';
 
 const CONFIRM_TIMEOUT_MS = 15 * 60 * 1000;
@@ -52,6 +53,7 @@ function getSession(id) {
     killed: false,      // user hit the kill switch: deny every further tool call
     abort: null,        // AbortController for the in-flight SDK run
     runPromise: null,   // settles when the in-flight run has fully wound down
+    trace: null,        // this turn's latency trace, for gates that run deep in the SDK
     confirmsThisTurn: 0,
     createdAt: Date.now(),
   };
@@ -105,6 +107,10 @@ function requestConfirmation(session, name, input, opts, kind) {
     });
   }
   const action = { id: randomUUID(), tool: name, input, kind, summary: summarizeAction(name, input) };
+  // Time spent here is the USER thinking, not HQ being slow. It is on the
+  // timeline so a "20-second turn" that was 18 seconds of waiting for a spoken
+  // "yes" reads as exactly that instead of looking like model latency.
+  const confirmSpan = session.trace?.begin(`confirm:${name}`, { summary: action.summary, access: kind });
   emit({
     source: 'agent', kind: 'agent.action_proposed', actor: 'agent', sessionId: session.id,
     payload: { tool: name, input, summary: action.summary, action_id: action.id, access: kind },
@@ -112,7 +118,11 @@ function requestConfirmation(session, name, input, opts, kind) {
   broadcast({ type: 'agent.confirm', session_id: session.id, actions: [action] });
   broadcast({ type: 'agent.state', session_id: session.id, state: 'awaiting_confirmation' });
 
-  return new Promise((resolve) => {
+  return new Promise((rawResolve) => {
+    const resolve = (verdict) => {
+      confirmSpan?.end({ behavior: verdict?.behavior });
+      rawResolve(verdict);
+    };
     const timer = setTimeout(() => {
       if (!session.pendingActions.delete(action.id)) return;
       emit({
@@ -134,6 +144,16 @@ function requestConfirmation(session, name, input, opts, kind) {
 }
 
 // The permission gate the SDK calls before every tool execution.
+// Reasoning effort for this turn. Voice turns (`fast`) run at agent.voice_effort
+// (default 'low' — 'off' disables the override); everything else, and every
+// Build Mode turn, leaves effort undefined so the SDK default applies. A
+// changed effort re-boots the warm child (its effort is fixed at creation).
+function effortFor(fast, cfg) {
+  if (!fast || buildActive()) return undefined;
+  const level = cfg.agent.voice_effort ?? 'low';
+  return level === 'off' ? undefined : level;
+}
+
 function gate(session, fullName, input, opts) {
   const name = fullName.startsWith(TOOL_PREFIX) ? fullName.slice(TOOL_PREFIX.length) : fullName;
 
@@ -210,7 +230,11 @@ function gate(session, fullName, input, opts) {
   return requestConfirmation(session, name, input, opts, 'mutate');
 }
 
-export async function runTurn({ sessionId, utterance, deps, onToken, systemExtra, onToolStart }) {
+// `trace` (optional): the voice orchestrator's latency trace for this turn, so
+// the kernel's and the SDK's spans land on the SAME timeline as the mic/STT/TTS
+// legs. A typed turn has no upstream trace, so one is started here — /os/agent
+// chat turns are measured too, just without the audio legs.
+export async function runTurn({ sessionId, utterance, deps, onToken, systemExtra, onToolStart, trace, fast = false }) {
   const session = getSession(sessionId);
   if (session.pendingActions.size) {
     // The user sent a new message instead of answering the card. That is a
@@ -261,6 +285,11 @@ export async function runTurn({ sessionId, utterance, deps, onToken, systemExtra
   // protocol (by voice or in Settings) takes effect on the very next turn.
   const cfg = getOsConfig();
   const model = buildActive() ? (cfg.agent.build_model || cfg.agent.model) : cfg.agent.model;
+  // Voice turns (`fast`) run at reduced reasoning effort: the traces showed
+  // 1.6-2.3s of extended thinking on turns whose reply is one spoken sentence.
+  // agent.voice_effort (default 'low', 'off' disables the override) — never
+  // applied in Build Mode, where the user explicitly asked for full power.
+  const effort = effortFor(fast, cfg);
   emit({
     source: 'agent', kind: 'agent.turn_started', actor: 'user', sessionId: session.id,
     payload: { utterance, model, build_mode: buildActive() },
@@ -269,37 +298,82 @@ export async function runTurn({ sessionId, utterance, deps, onToken, systemExtra
 
   // Latency instrumentation: context build / time-to-first-token / total, all
   // measured from turn start and reported in agent.responded (see /os/events).
+  // The `tr` trace carries the same story at full resolution (every model round
+  // trip, every tool) into data/trace/voice-latency.json.
+  const tr = trace ?? startTrace({ source: 'text', sessionId: session.id, utterance });
+  const ownsTrace = !trace; // a typed turn's trace ends when the turn does
+  // The permission gate runs deep inside the SDK's callback, far from this
+  // scope — it reads the trace off the session instead of being handed one.
+  session.trace = tr;
+  tr?.note({ model, build_mode: buildActive(), ...(effort ? { effort } : {}) });
   const tStart = performance.now();
+  const ctxSpan = tr?.begin('context.build', { note: 'system prompt: schedule, brain memories, vault, status' });
   const { stable, volatile } = await buildSystemPrompt(utterance, { sessionId: session.id });
   const contextMs = Math.round(performance.now() - tStart);
+  ctxSpan?.end({ stable_chars: stable?.length ?? 0, volatile_chars: volatile?.length ?? 0 });
   let tFirstToken = 0;
-  const run = deps?.runAgentTurn ?? runAgentTurn;
-
-  session.runPromise = run({
-    prompt: wasInterrupted
-      ? '[The user interrupted your previous reply before it finished. Their message below may build on it or change direction — follow it, and do not resume the interrupted work unless it asks you to.] ' + utterance
-      : utterance,
-    model,
-    onToolStart,
-    abortController: session.abort,
-    systemStable: stable,
-    // systemExtra rides the volatile block (e.g. the voice persona) so the
-    // cached stable prefix stays byte-identical across text and voice turns.
-    systemVolatile: systemExtra ? `${volatile}\n\n${systemExtra}` : volatile,
+  const prompt = wasInterrupted
+    ? '[The user interrupted your previous reply before it finished. Their message below may build on it or change direction — follow it, and do not resume the interrupted work unless it asks you to.] ' + utterance
+    : utterance;
+  // The voice persona + the per-turn dynamic block. The cold path sends it as
+  // the volatile system slot (after the cache boundary); the warm path injects
+  // it into the user message, since a warm child's system prompt is fixed at
+  // creation. Same content either way.
+  const dynamic = systemExtra ? `${volatile}\n\n${systemExtra}` : volatile;
+  const onText = (delta) => {
+    if (!tFirstToken) {
+      tFirstToken = performance.now();
+      tr?.mark('model.first_token');
+    }
+    broadcast({ type: 'agent.token', session_id: session.id, text: delta });
+    onToken?.(delta);
+  };
+  const canUseTool = (name, input, opts) => gate(session, name, input, opts);
+  // The cold, one-shot-per-turn call — HQ's original path, kept intact as the
+  // warm session's fallback and the only path when warm_session is off or a
+  // test injects its own runner.
+  const coldArgs = () => ({
+    prompt, model, effort, onToolStart, trace: tr, abortController: session.abort,
+    systemStable: stable, systemVolatile: dynamic,
     resume: session.sdkSessionId ?? undefined,
-    sessionTag: session.id,
-    purpose: 'chat',
-    onText: (delta) => {
-      if (!tFirstToken) tFirstToken = performance.now();
-      broadcast({ type: 'agent.token', session_id: session.id, text: delta });
-      onToken?.(delta);
-    },
-    canUseTool: (name, input, opts) => gate(session, name, input, opts),
-  })
+    sessionTag: session.id, purpose: 'chat', onText, canUseTool,
+  });
+  // Warm engages only in real runtime (a test injecting deps.runAgentTurn keeps
+  // the cold path so existing coverage is unchanged) and when configured on.
+  const useWarm = !deps?.runAgentTurn && getOsConfig().agent.warm_session !== false;
+  const execute = async () => {
+    if (useWarm) {
+      const warm = getWarmSession(session.id, { canUseTool });
+      try {
+        return await warm.runTurn({
+          userText: prompt, dynamicContext: dynamic, systemStable: stable,
+          model, effort, purpose: 'chat', onText, onToolStart, trace: tr,
+        });
+      } catch (e) {
+        // A warm-infrastructure hiccup (child died, stream error, Claude
+        // briefly unreachable) must never cost the user a turn: do THIS turn
+        // cold. An interrupt (aborted) or a genuine model error propagates.
+        if (!session.killed && (e?.isWarmInfra || e instanceof LlmUnavailableError)) {
+          tr?.mark('warm.fallback_cold', { reason: e.message });
+          return await runAgentTurn(coldArgs());
+        }
+        throw e;
+      }
+    }
+    return (deps?.runAgentTurn ?? runAgentTurn)(coldArgs());
+  };
+
+  session.runPromise = execute()
     .then((res) => {
       session.running = false;
       session.abort = null;
       session.sdkSessionId = res.sessionId ?? session.sdkSessionId;
+      tr?.mark('run.complete', {
+        chars: (res.text || '').length, num_turns: res.numTurns, stop_reason: res.stopReason,
+        cache_read_tokens: res.usage?.cache_read_input_tokens ?? 0,
+        input_tokens: res.usage?.input_tokens ?? 0, output_tokens: res.usage?.output_tokens ?? 0,
+      });
+      if (ownsTrace) tr?.finish({ status: 'ok' });
       emit({
         source: 'agent', kind: 'agent.responded', actor: 'agent', sessionId: session.id,
         payload: {
@@ -325,6 +399,8 @@ export async function runTurn({ sessionId, utterance, deps, onToken, systemExtra
     .catch((e) => {
       session.running = false;
       session.abort = null;
+      tr?.mark('run.failed', { error: e.message, killed: session.killed });
+      if (ownsTrace) tr?.finish({ status: session.killed ? 'interrupted' : 'error', error: e.message });
       for (const [, p] of session.pendingActions) clearTimeout(p.timer);
       session.pendingActions.clear();
       broadcast({ type: 'agent.state', session_id: session.id, state: 'idle' });
@@ -362,12 +438,56 @@ export function abortRun(sessionId, reason = 'aborted') {
     });
     p.resolve({ behavior: 'deny', message: 'The user hit the stop switch. End the turn immediately.' });
   }
+  // Warm session: interrupt() settles the turn as aborted and TEARS THE CHILD
+  // DOWN (the SDK's own interrupt proved unreliable, so barge-in is a hard
+  // kill — see llm/client.js). The next turn reboots a child; callers that
+  // know another utterance is imminent (voice barge-in) should follow up with
+  // prewarmSession() so that reboot overlaps the user's speech.
+  const warm = peekWarmSession(sessionId);
+  if (warm) { try { warm.interrupt(); } catch { /* already settled */ } }
   if (session.abort) {
     try { session.abort.abort(); } catch { /* already settled */ }
   }
   emit({ source: 'agent', kind: 'agent.run_aborted', actor: 'user', sessionId: session.id, payload: { reason } });
   broadcast({ type: 'agent.state', session_id: session.id, state: 'idle' });
   return true;
+}
+
+/**
+ * Boot (or re-boot) the warm SDK child for a session WITHOUT running a turn,
+ * returning the session id it warmed (creating the session when none was
+ * passed). Callers should assign the return value back, so the turn that
+ * follows lands on the very child this booted.
+ *
+ * Fired on voice barge-in — right after abortRun killed the child — and on
+ * every wake word: the user is already speaking their command, and by the time
+ * its transcript lands (~2-3s of speech + VAD endpointing + STT) the child is
+ * up, so the turn takes the warm path instead of paying ~2s of sdk.startup.
+ *
+ * MEASURED (data/trace/voice-latency.jsonl, 71 turns): a warm turn reaches
+ * first token in 52-330ms; a cold one spends 1841-2520ms in sdk.startup. Before
+ * this accepted a null sessionId it bailed on the FIRST wake of every session —
+ * the one turn the user is most likely to be waiting on — which is why 14 of
+ * those 71 turns spawned cold.
+ *
+ * Fire-and-forget for the boot itself; never throws.
+ */
+export function prewarmSession(sessionId, { fast = false } = {}) {
+  const cfg = getOsConfig();
+  // Session creation stays SYNCHRONOUS so the id is available to the caller
+  // immediately; only the child boot is deferred.
+  const session = getSession(sessionId);
+  if (cfg.agent.warm_session === false) return session.id;
+  (async () => {
+    const model = buildActive() ? (cfg.agent.build_model || cfg.agent.model) : cfg.agent.model;
+    const effort = effortFor(fast, cfg);
+    // Only the STABLE block matters here (it is what a child is built with);
+    // the volatile block rides each turn's user message.
+    const { stable } = await buildSystemPrompt('', { sessionId: session.id });
+    const canUseTool = (name, input, opts) => gate(session, name, input, opts);
+    getWarmSession(session.id, { canUseTool }).prewarm({ systemStable: stable, model, effort });
+  })().catch(() => { /* best-effort: the next turn simply boots cold */ });
+  return session.id;
 }
 
 // `heard` (optional): what the user actually said when it was neither a yes nor

@@ -1,17 +1,16 @@
 import { db } from '@/backend/db';
+import { monthStr } from '@/backend/lib/dates';
 import { json, err, q, body } from '@/lib/http';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export async function GET(req) {
-  // NOTE: month is used undefended, exactly as Express did. With no ?month=,
-  // node:sqlite throws on the undefined bind and this 500s. That is a
-  // PRE-EXISTING bug (the UI always sends ?month= — Budget.jsx:19-21), and it
-  // is reproduced rather than fixed here so the parity gate stays honest.
-  // It is pinned in api-surface.js as budget.budgets.no-month and tracked as a
-  // separate change that must fix BOTH stacks at once.
-  const { month } = q(req);
+  // Defaults to the current month. Omitting ?month= used to 500 — node:sqlite
+  // throws on an undefined bind — and that was deliberately left in place while
+  // the Express and Next stacks were diffed response-for-response, on the
+  // condition that any fix land on BOTH. Express is gone, so it lands here.
+  const month = q(req).month || monthStr();
   const rows = db
     .prepare(
       `SELECT b.id, b.category, b.month, b.limit_amount,

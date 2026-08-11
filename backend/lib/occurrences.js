@@ -5,10 +5,16 @@
 import { db } from '../db.js';
 import { addDays, weekdayCode } from './dates.js';
 
-/** Regenerate all occurrences for a class across its term. */
+/**
+ * Regenerate all occurrences for a class across its term.
+ * Returns the number of meetings the schedule yields, so callers can tell the
+ * user when a class saved fine and produced NOTHING (no days picked, a term
+ * that is a single weekend, …) instead of leaving an empty record to explain
+ * itself.
+ */
 export function generateForClass(classId) {
   const c = db.prepare('SELECT * FROM classes WHERE id = ?').get(classId);
-  if (!c || !c.term_start || !c.term_end || !c.days) return;
+  if (!c || !c.term_start || !c.term_end || !c.days) return 0;
 
   const wanted = new Set(
     String(c.days)
@@ -56,6 +62,7 @@ export function generateForClass(classId) {
           AND date NOT IN (${ph})`
     ).run(c.id, ...validDates);
   }
+  return validDates.length;
 }
 
 /** Keep a single occurrence in sync with an appointment/event. */

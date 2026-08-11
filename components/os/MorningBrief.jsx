@@ -51,7 +51,7 @@ export default function MorningBrief() {
         {status
           ? <span className="brief-status">{status}</span>
           : <button className="os-btn tiny go" onClick={writeToVault}>Write to vault</button>}
-        <a className="os-btn tiny" href="/jarvis">ask Jarvis →</a>
+        <a className="os-btn tiny" href="/jarvis">ask Spidey →</a>
       </div>
     </div>
   );

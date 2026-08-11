@@ -1,14 +1,24 @@
 {
-  "name": "HQ — Life Manager",
-  "short_name": "HQ",
+  "name": "HQ V1 — Life Manager",
+  "short_name": "HQ V1",
   "description": "Local-first life manager: schedule, people, budget, habits.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
-  "background_color": "#140806",
-  "theme_color": "#140806",
+  "background_color": "#080a16",
+  "theme_color": "#080a16",
   "icons": [
-    { "src": "/icon-256.png", "sizes": "256x256", "type": "image/png", "purpose": "any" },
-    { "src": "/icon-256.png", "sizes": "256x256", "type": "image/png", "purpose": "maskable" }
+    {
+      "src": "/icon-256.png",
+      "sizes": "256x256",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-256.png",
+      "sizes": "256x256",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
   ]
 }

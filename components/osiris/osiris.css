@@ -127,6 +127,49 @@
     --hover-accent: rgba(179, 136, 255, 0.1);
   }
 
+  /* ═══════════════════════════════════════════════════════════════
+     THEME: SPIDEY (HQ addition — default)
+     Red/blue/navy sampled from the app's Spidey Tracker skin tokens
+     (app/globals.css: --accent #ec5147, --pin-blue #7ecff4,
+     --panel-solid #0e1c3b, --frame-deep #154f80, --cta #ffd988).
+     The var names stay "gold"/"cyan" — every component reads those.
+     ═══════════════════════════════════════════════════════════════ */
+  .osiris-root.theme-spidey {
+    --gold-rgb: 236, 81, 71;
+    --cyan-rgb: 126, 207, 244;
+    --bg-void: #05070f;
+    --bg-primary: #070b18;
+    --bg-secondary: #0e1c3b;
+    --bg-tertiary: #142850;
+    --bg-panel: rgba(7, 12, 26, 0.9);
+    --bg-panel-solid: #0e1c3b;
+
+    --gold-primary: #ec5147;
+    --gold-light: #feaca6;
+    --gold-dim: #8f2f28;
+    --gold-glow: rgba(236, 81, 71, 0.3);
+
+    --cyan-primary: #7ecff4;
+    --cyan-dim: #154f80;
+    --cyan-glow: rgba(126, 207, 244, 0.15);
+
+    --border-primary: rgba(126, 207, 244, 0.18);
+    --border-secondary: rgba(126, 207, 244, 0.08);
+    --border-active: rgba(236, 81, 71, 0.45);
+    --border-cyan: rgba(126, 207, 244, 0.25);
+
+    --text-primary: #e8ecf4;
+    --text-secondary: #8fa3c0;
+    --text-muted: #52627d;
+    --text-heading: #f2f6ff;
+    --text-gold: #ec5147;
+    --text-cyan: #7ecff4;
+
+    --scrollbar-thumb: rgba(236, 81, 71, 0.25);
+    --scrollbar-thumb-hover: rgba(236, 81, 71, 0.5);
+    --hover-accent: rgba(236, 81, 71, 0.1);
+  }
+
   /* ── Base ── */
   .osiris-root * { box-sizing: border-box; }
 

@@ -1,32 +1,11 @@
 import type { CctvCamera } from './types';
 
-// ── Existing YouTube Live Streams ──
-const YOUTUBE_LIVE: CctvCamera[] = [
-  {
-    id: 'fr-paris-1', lat: 48.8584, lng: 2.2945,
-    name: 'Paris - Eiffel Tower Area', city: 'Paris', country: 'France',
-    stream_url: 'https://www.youtube.com/embed/UMuEooW0iAQ?autoplay=1&mute=1&controls=0&modestbranding=1&rel=0',
-    stream_type: 'iframe', source: 'YouTube Live',
-  },
-  {
-    id: 'fr-paris-2', lat: 48.8600, lng: 2.3300,
-    name: 'Paris - Louvre Area', city: 'Paris', country: 'France',
-    stream_url: 'https://www.youtube.com/embed/OzYp4NRZlwQ?autoplay=1&mute=1&controls=0&modestbranding=1&rel=0',
-    stream_type: 'iframe', source: 'YouTube Live',
-  },
-  {
-    id: 'fr-nice-1', lat: 43.6961, lng: 7.2717,
-    name: 'Nice - Promenade des Anglais', city: 'Nice', country: 'France',
-    stream_url: 'https://www.youtube.com/embed/YAdNYoRY0Cw?autoplay=1&mute=1&controls=0&modestbranding=1&rel=0',
-    stream_type: 'iframe', source: 'YouTube Live',
-  },
-  {
-    id: 'fr-nice-2', lat: 43.7000, lng: 7.2600,
-    name: 'Nice - City View', city: 'Nice', country: 'France',
-    stream_url: 'https://www.youtube.com/embed/asO_10T0k2k?autoplay=1&mute=1&controls=0&modestbranding=1&rel=0',
-    stream_type: 'iframe', source: 'YouTube Live',
-  }
-];
+// ── YouTube Live Streams ──
+// Curated YouTube live cams now live in ./worldcams.ts, a single verified set
+// (each id checked live + embeddable). The old inline list here had rotted —
+// dead/blocked video ids render "Video unavailable" — so the survivors moved and
+// this stays empty rather than growing a second, unverified copy.
+const YOUTUBE_LIVE: CctvCamera[] = [];
 
 // ── SkylineWebcams — Live Snapshot JPGs (auto-refresh) ──
 // Source: https://www.skylinewebcams.com/fr/webcam/france.html

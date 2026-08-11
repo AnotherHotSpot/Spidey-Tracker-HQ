@@ -9,12 +9,10 @@
 // the agent process so nothing ever bills the API by accident; set
 // prefer = "api" to flip to pay-as-you-go key billing.
 //
-// SECOND LANE (on by default in this distribution, mode "auto"): [llm.fallback]
-// in config/os.toml can route turns to a non-Claude, OpenAI-compatible endpoint
-// (Ollama / ChatGPT / Gemini / custom) — see fallback.js. mode = "auto" fails
-// over only when the Claude lane is unavailable — so with no Claude
-// subscription at all, Jarvis runs on a local Ollama instead of dying;
-// mode = "force" routes every turn there. The
+// SECOND LANE (opt-in, off by default): [llm.fallback] in config/os.toml can
+// route turns to a non-Claude, OpenAI-compatible endpoint (Ollama / ChatGPT /
+// Gemini / custom) — see fallback.js. mode = "auto" fails over only when the
+// Claude lane is unavailable; mode = "force" routes every turn there. The
 // exported runAgentTurn/runOneShot below are wrappers that decide the lane;
 // both lanes share the kernel gate and the os_llm_calls ledger. The Scout and
 // the Forge never fall back — they stay Claude-only.
@@ -65,9 +63,7 @@ function claudeLoginPresent() {
 
 // The Claude lane specifically — checkCreds() gates on this, so a configured
 // fallback never masks a missing Claude login from the failover logic.
-// Exported for the setup wizard, which must show Claude-login state truthfully
-// even though the default-on Ollama lane makes llmConfigured() always true.
-export function claudeConfigured() {
+function claudeConfigured() {
   const prefer = getOsConfig().llm.prefer;
   if (prefer === 'api') return Boolean(process.env.ANTHROPIC_API_KEY);
   return claudeLoginPresent() || Boolean(process.env.ANTHROPIC_API_KEY);
@@ -132,7 +128,13 @@ export function zodShape(schema) {
 // only exposed to the model when their capability is enabled — least privilege
 // in the tool surface itself, not just at the gate: 'system' tools need
 // [agent.system], and `research` (the Scout) needs [agent.web].
-function buildHqServer(sessionTag, onToolStart) {
+//
+// `getTurnCtx` returns THIS turn's { onToolStart, trace } — read at call time,
+// never captured. A one-shot (cold) turn passes a getter that always returns
+// the same turn's callbacks; a persistent (warm) session builds the tool server
+// ONCE at creation but must route each tool call to whichever turn is currently
+// live, so it passes a getter that reads its `currentTurn`.
+function buildHqServer(sessionTag, getTurnCtx) {
   const cfg = getOsConfig();
   const systemOn = cfg.agent.system.enabled;
   const webOn = cfg.agent.web.enabled;
@@ -155,6 +157,7 @@ function buildHqServer(sessionTag, onToolStart) {
     alwaysLoad: true,
     tools: active.map((t) =>
       tool(t.name, t.description, zodShape(t.input_schema), async (args) => {
+        const { onToolStart, trace } = getTurnCtx?.() || {};
         // Fire the instant a tool actually starts, so the voice layer can speak a
         // filler while a slow one (web research) runs. Advisory — never break a turn.
         try { onToolStart?.(t.name, t.access); } catch { /* advisory only */ }
@@ -162,12 +165,17 @@ function buildHqServer(sessionTag, onToolStart) {
           source: 'agent', kind: 'agent.tool_called', actor: 'agent', sessionId: sessionTag,
           payload: { tool: t.name, access: t.access, input: args },
         });
+        // This span is the tool's REAL execution — the SQLite query, the vault
+        // search, the Scout's whole web round trip — as distinct from the model
+        // time spent writing the call, which is its own span on the timeline.
+        const span = trace?.begin(`tool:${t.name}`, { access: t.access });
         let out;
         try {
           out = (await t.run(args)) ?? { ok: true }; // tools may be async (vault search etc.)
         } catch (e) {
           out = { error: e.message };
         }
+        span?.end(out && out.error ? { error: out.error } : undefined);
         return {
           content: [{ type: 'text', text: JSON.stringify(out) }],
           ...(out && out.error ? { isError: true } : {}),
@@ -175,6 +183,98 @@ function buildHqServer(sessionTag, onToolStart) {
       })
     ),
   });
+}
+
+// ---- latency tracing of the raw stream --------------------------------------
+
+/**
+ * Turn the SDK's raw streaming events into spans on the turn's timeline.
+ *
+ * `message_start`/`message_stop` bracket ONE model round trip — a turn that
+ * calls two tools makes three of them, and seeing them separately is what tells
+ * you whether the wait was the model or the tools between them.
+ * `content_block_start`/`stop` bracket a single block inside a round trip:
+ * extended thinking, spoken text, or the model writing out a tool call. Those
+ * three feel identical from outside (silence) and cost very different things.
+ *
+ * Wrapped in a catch: an SDK event shape we don't expect must never break a turn.
+ * Exported for backend/test/trace.test.js — there is no other way to exercise
+ * this without a live SDK run.
+ */
+export function traceStreamEvent(trace, ev, blockSpans, openTurn, closeTurn) {
+  if (!ev) return;
+  try {
+    if (ev.type === 'message_start') {
+      openTurn();
+    } else if (ev.type === 'message_stop') {
+      for (const s of blockSpans.values()) s.end();
+      blockSpans.clear();
+      closeTurn();
+    } else if (ev.type === 'content_block_start') {
+      const b = ev.content_block || {};
+      // Named OUTSIDE the `model` group on purpose: these blocks nest inside a
+      // model.turn, so grouping them with it would double-count the same
+      // milliseconds in the summary's roll-up.
+      const name =
+        b.type === 'thinking' || b.type === 'redacted_thinking' ? 'think'
+          : b.type === 'tool_use' ? `gen.tool_args:${b.name || 'unknown'}`
+            : 'gen.text';
+      blockSpans.set(ev.index, trace.begin(name, b.type === 'tool_use' ? { tool: b.name } : undefined));
+    } else if (ev.type === 'content_block_stop') {
+      const s = blockSpans.get(ev.index);
+      if (s) { s.end(); blockSpans.delete(ev.index); }
+    }
+  } catch { /* instrumentation must never break a turn */ }
+}
+
+/**
+ * A stateful tracer for ONE agent turn's SDK stream, shared by the cold and
+ * warm paths so their timelines are produced by identical code. Usage:
+ *   const st = createSdkTracer(trace, 'sdk.startup');
+ *   for await (msg) { st.firstMessage(); ...; st.event(ev); }
+ *   st.end();  // or st.end(errorMessage)
+ *
+ * `initialSpan` names the span from the query call to the first message: for a
+ * cold run (or a warm session's first turn) that is the real child spawn
+ * ('sdk.startup', ~2s); for a reused warm turn the child is already up, so it is
+ * just the model's time-to-first-response ('warm.to_first_token', ~0.7s).
+ */
+function createSdkTracer(trace, initialSpan = 'sdk.startup', initialDetail) {
+  if (!trace) return { firstMessage() {}, event() {}, end() {} };
+  const blockSpans = new Map();
+  let modelTurn = 0, turnSpan = null, gapSpan = null;
+  let startupSpan = trace.begin(initialSpan, initialDetail);
+  const openTurn = () => {
+    gapSpan?.end(); gapSpan = null;
+    modelTurn += 1;
+    turnSpan = trace.begin('model.turn', { n: modelTurn });
+    return turnSpan;
+  };
+  const closeTurn = () => {
+    turnSpan?.end(); turnSpan = null;
+    gapSpan = trace.begin('sdk.gap', {
+      after_turn: modelTurn,
+      note: 'between round trips: tool execution, SDK bookkeeping, next request TTFB',
+    });
+  };
+  return {
+    firstMessage() {
+      if (!startupSpan) return;
+      startupSpan.end(); startupSpan = null;
+      gapSpan = trace.begin('sdk.to_first_response', {
+        note: 'ready → first model response: MCP registration, prompt upload, model TTFB',
+      });
+    },
+    event(ev) { traceStreamEvent(trace, ev, blockSpans, openTurn, closeTurn); },
+    end(errorMessage) {
+      if (startupSpan) { startupSpan.end(errorMessage ? { error: errorMessage } : undefined); startupSpan = null; }
+      turnSpan?.end(); turnSpan = null;
+      gapSpan?.end(); gapSpan = null;
+      for (const s of blockSpans.values()) s.end();
+      blockSpans.clear();
+      if (errorMessage) trace.mark('sdk.error', { error: errorMessage });
+    },
+  };
 }
 
 // ---- cost model ------------------------------------------------------------
@@ -280,9 +380,11 @@ async function runClaudeAgentTurn({
   onText,
   onToolStart,
   model,
+  effort, // optional reasoning-effort level ('low'…'max') — voice turns run 'low'
   maxTurns,
   abortController, // optional: lets the caller (kernel abortRun) stop the stream
   plain = false, // no tools at all — for composition calls (brief synthesis etc.)
+  trace, // optional latency trace (backend/os/trace.js) — instrumentation only
 }) {
   const cfg = getOsConfig();
   checkCreds();
@@ -293,11 +395,18 @@ async function runClaudeAgentTurn({
   let sdkSessionId = resume ?? null;
   let streamedText = '';
 
+  // Latency timeline (backend/os/trace.js): child spawn, each model round trip,
+  // thinking, tool-arg generation, and the SDK's own between-round-trip gaps —
+  // see createSdkTracer. The cold path always spawns a child, so the initial
+  // span is 'sdk.startup'.
+  const st = createSdkTracer(trace, 'sdk.startup', { model: usedModel, resumed: Boolean(resume) });
+
   try {
     const q = query({
       prompt,
       options: {
         model: usedModel,
+        ...(effort ? { effort } : {}),
         maxTurns: maxTurns || cfg.agent.max_tool_turns,
         // Blocks before the boundary get global cache scope (stable prefix);
         // the volatile block after it changes every turn without breaking it.
@@ -305,7 +414,7 @@ async function runClaudeAgentTurn({
         resume: resume || undefined,
         cwd: root,
         settingSources: [], // no CLAUDE.md / user settings bleed into HQ/OS
-        mcpServers: plain ? {} : { [HQ_SERVER]: buildHqServer(sessionTag, onToolStart) },
+        mcpServers: plain ? {} : { [HQ_SERVER]: buildHqServer(sessionTag, () => ({ onToolStart, trace })) },
         // allowedTools PRE-APPROVES (skips canUseTool). Read tools only —
         // mutate + system tools must hit the kernel's confirmation/taint gate.
         allowedTools: plain ? [] : allowedToolNames(),
@@ -327,12 +436,15 @@ async function runClaudeAgentTurn({
     });
 
     for await (const msg of q) {
+      st.firstMessage();
       if (msg.session_id) sdkSessionId = msg.session_id;
-      if (msg.type === 'stream_event' && onText && !msg.parent_tool_use_id) {
+      if (msg.type === 'stream_event' && !msg.parent_tool_use_id) {
         const ev = msg.event;
-        if (ev?.type === 'content_block_delta' && ev.delta?.type === 'text_delta') {
+        if (ev?.type === 'content_block_delta' && ev.delta?.type === 'text_delta' && onText) {
           streamedText += ev.delta.text;
           onText(ev.delta.text);
+        } else {
+          st.event(ev);
         }
       } else if (msg.type === 'assistant') {
         for (const block of msg.message?.content ?? []) {
@@ -342,7 +454,9 @@ async function runClaudeAgentTurn({
         result = msg;
       }
     }
+    st.end();
   } catch (e) {
+    st.end(e.message);
     recordLlmCall({
       session_id: sessionTag, model: usedModel, purpose,
       latency_ms: Date.now() - started, error: e.message,
@@ -365,6 +479,17 @@ async function runClaudeAgentTurn({
   }
 
   const usage = result.usage ?? {};
+  // The SDK's own accounting, alongside ours: duration_api_ms is time actually
+  // spent talking to Anthropic, so duration_ms minus it is local overhead
+  // (child startup, tool execution, MCP round trips).
+  trace?.note({
+    sdk_duration_ms: result.duration_ms ?? null,
+    sdk_api_ms: result.duration_api_ms ?? null,
+    model_turns: result.num_turns ?? null,
+    tools_called: toolCalls,
+    cache_read_tokens: usage.cache_read_input_tokens ?? 0,
+    cache_creation_tokens: usage.cache_creation_input_tokens ?? 0,
+  });
   recordLlmCall({
     session_id: sessionTag,
     model: usedModel,
@@ -390,6 +515,350 @@ async function runClaudeAgentTurn({
     stopReason: result.stop_reason ?? null,
     subtype: result.subtype,
   };
+}
+
+// ---- the warm (persistent) Claude session ----------------------------------
+//
+// One long-lived query() child, fed successive turns over a streaming input, so
+// the per-turn cold boot (~2s to first token, measured) is paid ONCE per HQ
+// session instead of on every utterance — warm follow-ups reach first token in
+// ~0.7s. This is the single change that meaningfully cuts voice latency; it was
+// benchmarked before it was built (see HQ - Handoff), and `claude -p` was
+// measured ~2x SLOWER, so this deliberately stays on the SDK.
+//
+// Constraints the SDK fixes at query() creation, and how each is handled:
+//   • systemPrompt — set to the STABLE block only. The per-turn dynamic context
+//     (today's schedule, status, brain memories, the voice persona) rides the
+//     USER message each turn instead, so it never goes stale. When the stable
+//     block itself changes (a capability toggled, a persona dial moved) the
+//     child is rebuilt — rare, and cheaper than serving a stale prompt.
+//   • model — switched per turn with setModel() (Build Mode's Sonnet↔Opus).
+//   • mcpServers / canUseTool — set once; the tool server reads the CURRENT
+//     turn's { onToolStart, trace } through a getter, and the gate closure reads
+//     live kernel-session state, so neither needs rebuilding per turn.
+//
+// Barge-in (interrupt) settles the current turn as aborted and KILLS the child
+// via its AbortController; the next turn reboots a fresh one. The SDK's
+// interrupt() was measured to be unreliable under HQ's tool config — it returned
+// a receipt while the model kept generating — so barge-in never waits on it. The
+// cost is one cold boot on the turn after a barge-in; ordinary follow-ups still
+// reuse the warm child.
+//
+// One background consumer loop multiplexes the single message stream into
+// per-turn request/response. The kernel serialises turns (session.running), so
+// at most one turn is live; there is no queue here.
+
+export class WarmSessionError extends Error {
+  constructor(message) { super(message); this.name = 'WarmSessionError'; this.isWarmInfra = true; }
+}
+
+// A hand-driven async message stream for the SDK's streaming-input mode: push()
+// enqueues a user message, end() lets the generator finish so the child exits.
+function makeInputStream() {
+  const queue = [];
+  let wake = null;
+  let ended = false;
+  const gen = (async function* () {
+    while (true) {
+      if (queue.length) { yield queue.shift(); continue; }
+      if (ended) return;
+      await new Promise((r) => { wake = r; });
+    }
+  })();
+  return {
+    gen,
+    push(msg) { queue.push(msg); if (wake) { wake(); wake = null; } },
+    end() { ended = true; if (wake) { wake(); wake = null; } },
+  };
+}
+
+class WarmClaudeSession {
+  constructor({ sessionTag, canUseTool, queryImpl = query }) {
+    this.sessionTag = sessionTag;
+    this.canUseTool = canUseTool;
+    this._query = queryImpl;
+    this.q = null;
+    this.input = null;
+    this.stableKey = null;    // the stable block this child was built with
+    this.model = null;        // model the child currently runs
+    this.currentTurn = null;  // the live turn's context (see runTurn)
+    this.sdkSessionId = null;
+    this.dead = false;
+    this.abort = null;        // AbortController for the current child (kills it on barge-in)
+    this._idleTimer = null;
+    // Bumped on every (re)create. A superseded child's consumer loop still runs
+    // to its end; its epoch no longer matches, so its death is ignored instead
+    // of rejecting the turn that now belongs to the NEW child.
+    this.epoch = 0;
+  }
+
+  get busy() { return Boolean(this.currentTurn); }
+
+  // (Re)build the child. Called on first turn and whenever the stable block
+  // (or the effort level — fixed at query() creation) changes; closing an old
+  // child ends its input so it exits.
+  _create(stable, model, effort) {
+    this._closeChild();
+    const input = makeInputStream();
+    // Own AbortController per child: barge-in aborts it to KILL the child at
+    // once. The SDK's interrupt() proved unreliable under HQ's tool config
+    // (it returned a receipt but the model kept generating), so barge-in does
+    // not depend on it — it tears the child down and the next turn reboots.
+    this.abort = new AbortController();
+    this.q = this._query({
+      prompt: input.gen,
+      options: {
+        model,
+        ...(effort ? { effort } : {}),
+        // PER TURN, not cumulative across the session — verified against the SDK.
+        maxTurns: getOsConfig().agent.max_tool_turns,
+        systemPrompt: stable, // dynamic context rides the user message instead
+        cwd: root,
+        settingSources: [],
+        mcpServers: { [HQ_SERVER]: buildHqServer(this.sessionTag, () => this.currentTurn) },
+        allowedTools: allowedToolNames(),
+        disallowedTools: [
+          'Bash', 'BashOutput', 'KillShell', 'Read', 'Write', 'Edit', 'NotebookEdit',
+          'Glob', 'Grep', 'Task', 'TodoWrite', 'SlashCommand', 'WebFetch', 'WebSearch',
+        ],
+        permissionMode: 'default',
+        canUseTool: this.canUseTool ? (n, i, o) => this.canUseTool(n, i, o) : undefined,
+        includePartialMessages: true,
+        abortController: this.abort,
+        env: agentEnv(),
+      },
+    });
+    this.input = input;
+    this.stableKey = stable;
+    this.model = model;
+    this.effortKey = effort ?? null;
+    this.dead = false;
+    const q = this.q;
+    const myEpoch = ++this.epoch;
+    // The one consumer loop, bound to THIS child's epoch. When it ends or
+    // throws, the child is gone: if it is still the current child, mark dead and
+    // fail any in-flight turn so the kernel can recover (cold retry); if it has
+    // been superseded (recreated), its death is no longer our concern.
+    this._consumer = (async () => {
+      try {
+        for await (const msg of q) this._dispatch(msg, myEpoch);
+        this._consumerEnded(myEpoch, new WarmSessionError('warm session stream ended'));
+      } catch (e) {
+        this._consumerEnded(myEpoch, new WarmSessionError(`warm session stream error: ${e.message}`));
+      }
+    })();
+  }
+
+  _consumerEnded(epoch, err) {
+    if (epoch !== this.epoch) return; // a superseded child died — not our turn's
+    this._die(err);
+  }
+
+  _closeChild() {
+    try { this.abort?.abort(); } catch { /* already settled */ }
+    try { this.input?.end(); } catch { /* already gone */ }
+    this.abort = null;
+    this.q = null;
+    this.input = null;
+    this.stableKey = null;
+  }
+
+  _die(err) {
+    this.dead = true;
+    if (this._idleTimer) { clearTimeout(this._idleTimer); this._idleTimer = null; }
+    const t = this.currentTurn;
+    this.currentTurn = null;
+    if (t && !t.settled) { t.settled = true; t.reject(err); }
+  }
+
+  _dispatch(msg, epoch) {
+    if (epoch !== undefined && epoch !== this.epoch) return; // a superseded child's straggler
+    if (msg.session_id) this.sdkSessionId = msg.session_id;
+    const t = this.currentTurn;
+    if (!t) return; // between turns: ignore stragglers from an interrupted turn
+    t.tracer.firstMessage();
+    if (msg.type === 'stream_event' && !msg.parent_tool_use_id) {
+      const ev = msg.event;
+      if (ev?.type === 'content_block_delta' && ev.delta?.type === 'text_delta') {
+        t.streamedText += ev.delta.text;
+        try { t.onText?.(ev.delta.text); } catch { /* advisory */ }
+      } else {
+        t.tracer.event(ev);
+      }
+    } else if (msg.type === 'assistant') {
+      for (const b of msg.message?.content ?? []) if (b.type === 'tool_use') t.toolCalls.push(b.name);
+    } else if (msg.type === 'result') {
+      this._finishTurn(msg);
+    }
+  }
+
+  _finishTurn(result) {
+    const t = this.currentTurn;
+    if (!t || t.settled) return;
+    t.tracer.end();
+    const usage = result.usage ?? {};
+    t.trace?.note({
+      sdk_duration_ms: result.duration_ms ?? null,
+      sdk_api_ms: result.duration_api_ms ?? null,
+      model_turns: result.num_turns ?? null,
+      tools_called: t.toolCalls,
+      cache_read_tokens: usage.cache_read_input_tokens ?? 0,
+      cache_creation_tokens: usage.cache_creation_input_tokens ?? 0,
+      warm: true,
+    });
+    recordLlmCall({
+      session_id: this.sessionTag, model: t.model, purpose: t.purpose,
+      input_tokens: usage.input_tokens ?? 0, output_tokens: usage.output_tokens ?? 0,
+      cache_creation_tokens: usage.cache_creation_input_tokens ?? 0,
+      cache_read_tokens: usage.cache_read_input_tokens ?? 0,
+      stop_reason: result.stop_reason ?? result.subtype,
+      latency_ms: result.duration_ms ?? (Date.now() - t.started),
+      num_turns: result.num_turns ?? null,
+      tool_calls_json: t.toolCalls.length ? JSON.stringify(t.toolCalls) : null,
+      estimated_cost_usd: result.total_cost_usd ?? costFromUsage(t.model, usage),
+      error: result.is_error ? result.subtype : null,
+    });
+    t.settled = true;
+    this.currentTurn = null;
+    this._armIdleTimer();
+    t.resolve({
+      text: result.result || t.streamedText || '',
+      usage,
+      costUsd: result.total_cost_usd ?? costFromUsage(t.model, usage),
+      sessionId: this.sdkSessionId,
+      numTurns: result.num_turns,
+      stopReason: result.stop_reason ?? null,
+      subtype: result.subtype,
+    });
+  }
+
+  // A forgotten warm child (browser closed without a clean teardown) must not
+  // sit spawned forever; close it after a quiet spell. The next turn reboots it.
+  _armIdleTimer() {
+    if (this._idleTimer) clearTimeout(this._idleTimer);
+    const ms = getOsConfig().agent.warm_idle_ms;
+    if (!ms || ms <= 0) return;
+    this._idleTimer = setTimeout(() => { if (!this.busy) this.close(); }, ms);
+    this._idleTimer.unref?.();
+  }
+
+  /**
+   * Run one turn on the warm child. Resolves with the same shape as the cold
+   * runClaudeAgentTurn. Rejects with WarmSessionError when the child is/goes
+   * unusable (the kernel then does this turn cold), or with an `aborted` error
+   * when the turn was interrupted.
+   */
+  async runTurn({ userText, dynamicContext, systemStable, model, effort, purpose = 'chat', onText, onToolStart, trace }) {
+    checkCreds();
+    const usedModel = model || getOsConfig().agent.model;
+    if (this.busy) throw new WarmSessionError('warm session is already running a turn');
+    if (this._idleTimer) { clearTimeout(this._idleTimer); this._idleTimer = null; }
+
+    // (Re)create on first use, after a death, or when the stable block or the
+    // effort level moved (effort is a query()-creation option, not settable on
+    // a live child — a change costs one reboot; rare, since a session's turns
+    // run at one effort outside Build Mode toggles).
+    const boot = this.dead || !this.q || this.stableKey !== systemStable || (effort ?? null) !== (this.effortKey ?? null);
+    if (boot) {
+      this._create(systemStable, usedModel, effort);
+    } else if (usedModel !== this.model) {
+      try { await this.q.setModel(usedModel); this.model = usedModel; }
+      catch (e) { this._die(new WarmSessionError(`setModel failed: ${e.message}`)); throw new WarmSessionError(`setModel failed: ${e.message}`); }
+    }
+
+    // The child already holds the stable prompt and every prior turn; only the
+    // fresh dynamic context and the user's words go up this turn.
+    const content = dynamicContext
+      ? `<current-context>\n${dynamicContext}\n</current-context>\n\n${userText}`
+      : userText;
+
+    return await new Promise((resolve, reject) => {
+      if (this.dead || !this.input) {
+        return reject(new WarmSessionError('warm session died before the turn started'));
+      }
+      this.currentTurn = {
+        onText, onToolStart, trace, model: usedModel, purpose,
+        streamedText: '', toolCalls: [], started: Date.now(),
+        tracer: createSdkTracer(
+          trace,
+          boot ? 'sdk.startup' : 'warm.to_first_token',
+          boot ? { model: usedModel, warm_boot: true } : { model: usedModel }
+        ),
+        settled: false, resolve, reject,
+      };
+      this.input.push({ type: 'user', message: { role: 'user', content }, parent_tool_use_id: null });
+    });
+  }
+
+  /**
+   * Boot the child WITHOUT running a turn — the voice barge-in path calls this
+   * right after interrupt() killed the child, so the ~2s respawn overlaps the
+   * user speaking their next command instead of delaying the next turn. No-op
+   * when a live child already matches (or a turn is in flight — it owns the
+   * child). runTurn() then sees boot=false and takes the warm path.
+   */
+  prewarm({ systemStable, model, effort }) {
+    if (this.busy) return;
+    const usedModel = model || getOsConfig().agent.model;
+    if (
+      !this.dead && this.q && this.stableKey === systemStable &&
+      (effort ?? null) === (this.effortKey ?? null) && usedModel === this.model
+    ) return;
+    try { this._create(systemStable, usedModel, effort); } catch { /* next turn boots cold */ }
+  }
+
+  // Barge-in / kill switch. Settle the in-flight turn as aborted IMMEDIATELY —
+  // no waiting on the SDK to acknowledge an interrupt, whose timing proved
+  // unreliable — then tear the child down so the abandoned generation cannot
+  // bleed into the next turn. The next turn reboots a fresh child (one cold
+  // boot); normal, un-barged follow-ups still reuse the warm child. Safe to
+  // call with no turn active.
+  interrupt() {
+    const t = this.currentTurn;
+    this.currentTurn = null;
+    if (t && !t.settled) {
+      t.settled = true;
+      try { t.tracer.end('interrupted'); } catch { /* advisory */ }
+      const e = new Error('interrupted'); e.aborted = true;
+      t.reject(e);
+    }
+    this._closeChild(); // aborts the AbortController → the child dies at once
+    this.dead = true;
+  }
+
+  // Teardown (client disconnect, idle timeout, tests): kill the child. A turn
+  // still in flight becomes an infrastructure failure (distinct from a
+  // user-driven barge-in) so the kernel would cold-fall-back — though on a real
+  // disconnect there is no longer anyone waiting on it.
+  close() {
+    this._die(new WarmSessionError('warm session closed'));
+    this._closeChild();
+  }
+}
+
+// Per-module-graph registry (client.js is bundled into both server.js's and
+// Next's graphs). A kernel session's turns originate consistently from one graph
+// — voice in server.js, typed chat in Next — so its warm child is created and
+// driven within that one graph; nothing here is shared across the boundary.
+const warmSessions = new Map(); // sessionTag -> WarmClaudeSession
+
+/** Get or lazily create the warm session for a kernel session. */
+export function getWarmSession(sessionTag, { canUseTool, queryImpl } = {}) {
+  let s = warmSessions.get(sessionTag);
+  if (!s) { s = new WarmClaudeSession({ sessionTag, canUseTool, queryImpl }); warmSessions.set(sessionTag, s); }
+  else if (canUseTool) s.canUseTool = canUseTool; // refresh the gate closure each turn
+  return s;
+}
+
+/** The existing warm session, or null — never creates one (for abortRun). */
+export function peekWarmSession(sessionTag) {
+  return warmSessions.get(sessionTag) || null;
+}
+
+/** Tear down and forget a warm session (client disconnect, tests). */
+export function closeWarmSession(sessionTag) {
+  const s = warmSessions.get(sessionTag);
+  if (s) { try { s.close(); } catch { /* already gone */ } warmSessions.delete(sessionTag); }
 }
 
 // ---- the Forge: the self-update engineer -----------------------------------

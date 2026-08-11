@@ -10,7 +10,7 @@ sh.CurrentDirectory = root
 
 shell = root & "\shell\webview.mjs"
 If Not fso.FileExists(shell) Then
-  MsgBox "HQ shell not found at:" & vbCrLf & shell, vbExclamation, "HQ"
+  MsgBox "HQ V1 shell not found at:" & vbCrLf & shell, vbExclamation, "HQ V1"
   WScript.Quit
 End If
 

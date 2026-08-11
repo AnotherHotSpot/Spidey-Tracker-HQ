@@ -34,6 +34,13 @@ const TEXTS = [
   'Details withheld from the masked view.',
   'Sample entry — actual note is private.',
 ];
+// Short stand-ins for short inputs. A `title` is as likely to be a two-word
+// heading ("Experience", "Security+") as a sentence, and swapping one for a
+// 40-character sentence doesn't just look wrong — inside the résumé sheet's
+// fixed 210×297mm page box it reflows the layout and can push a page into
+// overflow, so the masked view lies about how the document will print.
+const SHORT_TEXTS = ['Section', 'Item', 'Detail', 'Entry', 'Subject', 'Heading'];
+const SHORT_TEXT_MAX = 28;
 
 /** Stable 32-bit unsigned hash of (seed | tag | value). */
 function h32(seed, tag, value) {
@@ -102,8 +109,13 @@ function maskDob(value, seed) {
   return `${m[1]}-${month}-${day}`;
 }
 
+// Length-aware: a short label gets a short stand-in so headings, skill names
+// and card titles keep their shape app-wide (tasks and goals had the same
+// problem — a one-word task title became a full sentence).
 function maskText(value, seed) {
-  return pick(TEXTS, h32(seed, 'text', value));
+  const n = h32(seed, 'text', value);
+  const pool = String(value).trim().length <= SHORT_TEXT_MAX ? SHORT_TEXTS : TEXTS;
+  return pick(pool, n);
 }
 
 // ---- key routing ------------------------------------------------------------
@@ -127,8 +139,12 @@ export function keyKind(key) {
   if (/^(lng|lon|long|longitude)$/.test(k)) return 'coordLng';
   if (/(amount|price|^cost$|_cost$|balance|income|salary|rent|_paid$|^paid$|spent)/.test(k)) return 'amount';
   if (/(^name$|_name$|^first$|^last$|full_?name|display_?name|professor|contact|attendee|guardian|recipient)/.test(k)) return 'name';
-  // Résumé: employer/school names identify you as surely as your own name.
+  // Résumé: employer/school names identify you as surely as your own name — and
+  // so does a profile handle. `username` was the worst gap here: the mask was
+  // carefully replacing the employer on a résumé while printing the user's
+  // actual GitHub handle two lines above it.
   if (/(^organization$|^company$|^employer$|^school$|^university$)/.test(k)) return 'name';
+  if (/(^username$|^handle$|^awarder$|^issuer$|^publisher$)/.test(k)) return 'name';
   if (/(^notes?$|_notes?$|description|^desc$|^bio$|^body$|^content$|summary|comment|memo|message|^title$|_title$|^headline$|^bullets$)/.test(k)) return 'text';
   return null;
 }

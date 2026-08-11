@@ -15,9 +15,11 @@ export async function fetchGreeceCameras(): Promise<CctvCamera[]> {
     name: cam.name, 
     city: cam.city, 
     country: 'Greece',
-    stream_url: `https://ipcamlive.com/player/player.php?alias=${cam.alias}&autoplay=1`,
+    // mute=1: the only unmuted-capable iframe path in the viewer — every other
+    // embed carries mute=1 and CameraViewer force-mutes its <video> elements.
+    stream_url: `https://ipcamlive.com/player/player.php?alias=${cam.alias}&autoplay=1&mute=1`,
     stream_type: 'iframe',
-    feed_url: `https://ipcamlive.com/player/player.php?alias=${cam.alias}&autoplay=1`,
+    feed_url: `https://ipcamlive.com/player/player.php?alias=${cam.alias}&autoplay=1&mute=1`,
     source: 'Attiki Odos',
   }));
 }

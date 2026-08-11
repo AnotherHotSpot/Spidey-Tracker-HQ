@@ -128,17 +128,47 @@ async function refresh() {
   cache.errors = errors;
 }
 
+// Resolve `p`, or give up after `ms` — used so a caller that asks for fresher
+// news still can't be parked behind four slow feeds.
+const raceDeadline = (p, ms) =>
+  Promise.race([p, new Promise((resolve) => { setTimeout(resolve, ms).unref?.(); })]);
+
 // The one public entry point: cached items, refreshing behind the scenes when
 // stale. Never throws — worst case is { items: [], ... } while offline.
-export async function getNews() {
-  const stale = Date.now() - cache.fetchedAt > TTL_MS;
-  if (stale && !cache.refreshing) {
+//
+// Options (the Today view passes none and keeps the original behaviour):
+//   maxAgeMs — how old the cached list may be before the caller would rather
+//              wait for a refresh than be handed stale headlines.
+//   waitMs   — how long that wait may last before we serve what we have anyway.
+export async function getNews({ maxAgeMs = Infinity, waitMs = FETCH_TIMEOUT_MS } = {}) {
+  const age = Date.now() - cache.fetchedAt;
+  if (age > Math.min(TTL_MS, maxAgeMs) && !cache.refreshing) {
     cache.refreshing = refresh()
       .catch((e) => console.warn('[news] refresh failed:', e.message))
       .finally(() => { cache.refreshing = null; });
-    // Nothing cached yet (first hit after boot) — wait for the fetch so the
-    // section isn't empty on first paint. Otherwise serve stale immediately.
-    if (!cache.items.length) await cache.refreshing;
+  }
+  // Wait only when there is nothing to serve (first hit after boot — the
+  // section shouldn't be empty on first paint) or when what we hold is older
+  // than this caller tolerates. Otherwise serve stale immediately.
+  if (cache.refreshing && (!cache.items.length || age > maxAgeMs)) {
+    await raceDeadline(cache.refreshing, waitMs);
   }
   return { items: cache.items, fetched_at: cache.fetchedAt || null, errors: cache.errors };
+}
+
+// Shape the cached list for a briefing: optional keyword filter, hard caps,
+// summaries clipped short. The agent is meant to give a rundown, not read the
+// feed out — so it gets headlines and a one-line gist, never the full item.
+export function briefItems(items, { topic = '', limit = 12, now = Date.now() } = {}) {
+  const q = String(topic || '').trim().toLowerCase();
+  const n = Math.max(1, Math.min(MAX_ITEMS, Number(limit) || 12));
+  return items
+    .filter((it) => !q || `${it.title} ${it.summary || ''}`.toLowerCase().includes(q))
+    .slice(0, n)
+    .map((it) => ({
+      source: it.source,
+      title: it.title,
+      gist: (it.summary || '').slice(0, 160),
+      hours_ago: it.ts ? Math.round(((now - it.ts) / 3600000) * 10) / 10 : null,
+    }));
 }

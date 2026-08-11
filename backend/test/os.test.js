@@ -10,18 +10,24 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
+// Safe to import statically: dates.js is pure helpers, it never touches db.js
+// (which must not load before HQ_DB is pointed at the scratch file below).
+import { dateStr, addDays } from '../lib/dates.js';
 
 const dir = mkdtempSync(path.join(tmpdir(), 'hq-os-test-'));
 process.env.HQ_DB = path.join(dir, 'test.db');
 
 // A YYYY-MM-DD n days from today (for birthday-window assertions).
-const addToday = (n) => new Date(Date.now() + n * 86400000).toISOString().slice(0, 10);
+// LOCAL days via dates.js, not toISOString() (UTC): every date the app reasons
+// about is local, so the UTC version made "today"/"yesterday" assertions fail
+// each evening past (24h − offset) local — at UTC−4, from 20:00 on.
+const addToday = (n) => addDays(dateStr(), n);
 
 let db, emit, listEvents, runMigrations, TOOLS, toolByName, apiToolDefs,
     summarizeAction, buildSystemPrompt, runTurn, resolveAction, sessionInfo,
     LlmUnavailableError, recordLlmCall, costFromUsage, zodShape,
     allowedToolNames, getOsConfig, isAutoTool, expandRepeatDates, abortRun,
-    resolveWindow;
+    resolveWindow, createGoal, goalView, recordActivity;
 
 before(async () => {
   ({ db, runMigrations } = await import('../os/db.js'));
@@ -30,6 +36,11 @@ before(async () => {
   ({ buildSystemPrompt } = await import('../os/agent/context.js'));
   ({ runTurn, resolveAction, sessionInfo, abortRun } = await import('../os/agent/kernel.js'));
   ({ getOsConfig, isAutoTool } = await import('../os/config.js'));
+  // Habit-fed goals span three modules — the goal builder, the progress engine
+  // and the activity log — so the test needs all three, not just the tools.
+  ({ createGoal } = await import('../lib/goals.js'));
+  ({ goalView } = await import('../lib/productivity.js'));
+  ({ recordActivity } = await import('../lib/activity.js'));
   ({ LlmUnavailableError, recordLlmCall, costFromUsage, zodShape, allowedToolNames } =
     await import('../os/llm/client.js'));
   // The suite reads the REAL os.toml; pin the auto-trust list empty so the
@@ -81,12 +92,19 @@ test('listEvents filters by source and kind prefix', () => {
 test('open_window resolves names/aliases and refuses unknown windows', async () => {
   // Canonical names, aliases, spacing/case/punctuation all land on a route.
   assert.deepEqual(resolveWindow('calendar'), { path: '/calendar', label: 'Calendar' });
-  assert.deepEqual(resolveWindow('Weekly Review'), { path: '/review', label: 'Weekly Review' });
-  assert.deepEqual(resolveWindow('review'), { path: '/review', label: 'Weekly Review' });
   assert.deepEqual(resolveWindow('to-do'), { path: '/tasks', label: 'Tasks' });
   assert.deepEqual(resolveWindow('money'), { path: '/budget', label: 'Budget' });
   assert.deepEqual(resolveWindow('HOME'), { path: '/', label: 'Today' });
   assert.equal(resolveWindow('the moon'), null);
+  // v0.127.0 retired four ROUTES but kept their spoken names as aliases, so
+  // asking for a merged section still opens the page that absorbed it. A
+  // regression here is silent: the agent just says it cannot find the window.
+  assert.deepEqual(resolveWindow('Weekly Review'), { path: '/insights', label: 'Insights' });
+  assert.deepEqual(resolveWindow('review'), { path: '/insights', label: 'Insights' });
+  assert.deepEqual(resolveWindow('habits'), { path: '/goals', label: 'Progress' });
+  assert.deepEqual(resolveWindow('goals'), { path: '/goals', label: 'Progress' });
+  assert.deepEqual(resolveWindow('people'), { path: '/osiris', label: 'Contacts' });
+  assert.deepEqual(resolveWindow('map'), { path: '/osiris', label: 'Spidey Map' });
   // The tool itself: a good window returns the path, a bad one an error listing options.
   const ok = toolByName.open_window.run({ window: 'tasks' });
   assert.deepEqual(ok, { ok: true, opened: 'Tasks', path: '/tasks' });
@@ -108,6 +126,17 @@ test('self_status reports version, capabilities, and recent actions', async () =
   // The open_window call above must show up as a recent action (self-awareness).
   assert.ok(s.recent_actions.some((e) => e.kind === 'agent.window_opened'));
   assert.equal(toolByName.self_status.access, 'read');
+});
+
+// The news rundown must stay a free, local, cache-first read — the whole point
+// is that it beats the research sub-agent on latency. run() is not called here:
+// it would hit the real RSS feeds.
+test('world_news is a cache-first read tool, not a web lookup', () => {
+  const t = toolByName.world_news;
+  assert.equal(t.access, 'read');
+  assert.match(t.description, /Today dashboard/);
+  assert.match(t.description, /prefer it over research/i);
+  assert.deepEqual(t.input_schema.required, []); // "any news?" needs no arguments
 });
 
 test('every tool is classified read | mutate | system with a strict schema', () => {
@@ -490,7 +519,7 @@ test('expandRepeatDates: daily, weekly, weekdays, and the safety cap', () => {
 
 test('create_event with repeat creates the whole series in ONE call', () => {
   const input = {
-    title: 'Study for cert exam', datetime_start: '2026-07-21 15:00',
+    title: 'Study for Pentest+ exam', datetime_start: '2026-07-21 15:00',
     datetime_end: '2026-07-21 17:00', category: 'academic',
     repeat: 'daily', repeat_until: '2026-08-15',
   };
@@ -501,9 +530,9 @@ test('create_event with repeat creates the whole series in ONE call', () => {
   assert.equal(out.first, '2026-07-21 15:00');
   assert.equal(out.last, '2026-08-15 15:00');
   assert.equal(
-    db.prepare(`SELECT COUNT(*) c FROM events WHERE title = 'Study for cert exam'`).get().c, 26);
+    db.prepare(`SELECT COUNT(*) c FROM events WHERE title = 'Study for Pentest+ exam'`).get().c, 26);
   assert.equal(
-    db.prepare(`SELECT COUNT(*) c FROM occurrences WHERE title = 'Study for cert exam'`).get().c, 26);
+    db.prepare(`SELECT COUNT(*) c FROM occurrences WHERE title = 'Study for Pentest+ exam'`).get().c, 26);
   // repeat without an end date is a loud error, not a single silent event
   assert.match(
     toolByName.create_event.run({ title: 'X', datetime_start: '2026-07-21 09:00', repeat: 'daily' }).error,
@@ -727,16 +756,77 @@ test('project lifecycle: create → ship (scores) → delete (score entries remo
   assert.equal(db.prepare('SELECT COUNT(*) c FROM activity_events WHERE dedupe_key = ?').get(shipKey).c, 0);
 });
 
-test('map places: pin by lat/lng, pin near, exact-name remove', () => {
-  const a = toolByName.add_map_place.run({ name: 'Test Anchor', category: 'food', lat: 41.5, lng: -74.01 });
-  assert.equal(a.category, 'food');
-  const b = toolByName.add_map_place.run({ name: 'Test Neighbor', category: 'other', near: 'test anchor' });
-  assert.ok(Math.abs(b.lat - 41.5) < 0.01 && b.lat !== 41.5, 'offset from the anchor');
-  assert.match(toolByName.add_map_place.run({ name: 'X', category: 'other' }).error, /lat\/lng/);
-  assert.match(toolByName.add_map_place.run({ name: 'X', category: 'other', near: 'nope' }).error, /No map place/);
-  assert.equal(toolByName.delete_map_place.run({ name: 'Test Neighbor' }).deleted, 'Test Neighbor');
-  assert.equal(toolByName.delete_map_place.run({ name: 'Test Anchor' }).deleted, 'Test Anchor');
-  assert.match(toolByName.delete_map_place.run({ name: 'Test Anchor' }).error, /No map place/);
+test('internship board: list seeds, add, check off, remove', () => {
+  const before_ = toolByName.list_internships.run();
+  assert.ok(before_.count >= 25, 'board seeds itself');
+  const added = toolByName.add_internship.run({
+    company: 'Testcorp', role: 'Security Intern', url: 'https://testcorp.example/apply', tier: 'A',
+  });
+  assert.equal(added.company, 'Testcorp');
+  const done = toolByName.set_internship_applied.run({ company: 'testcorp', applied: true });
+  assert.equal(done.applied, true);
+  assert.match(toolByName.set_internship_applied.run({ company: 'NoSuchCo', applied: true }).error, /No internship/);
+  const del = toolByName.delete_internship.run({ company: 'Testcorp' });
+  assert.equal(del.deleted, 'Testcorp — Security Intern');
+  assert.equal(toolByName.list_internships.run().count, before_.count);
+});
+
+// v0.127.0: the map places tools are gone with the Leaflet tab. Their
+// replacement pins CONTACTS on the Spidey Map — same "lat/lng or near an
+// existing one" ergonomics, applied to people.
+test('pin_contact: by lat/lng, near another pin, and clearing', () => {
+  toolByName.add_person.run({ name: 'Pin Anchor' });
+  toolByName.add_person.run({ name: 'Pin Neighbor' });
+
+  const a = toolByName.pin_contact.run({ person: 'Pin Anchor', lat: 40.0, lng: -75.0 });
+  assert.equal(a.lat, 40.0);
+  const b = toolByName.pin_contact.run({ person: 'Pin Neighbor', near: 'pin anchor' });
+  assert.ok(Math.abs(b.lat - 40.0) < 0.01 && b.lat !== 40.0, 'offset from the anchor');
+
+  // No coordinates and no anchor is unanswerable — there is no geocoder.
+  assert.match(toolByName.pin_contact.run({ person: 'Pin Neighbor' }).error, /lat\/lng/);
+  assert.match(toolByName.pin_contact.run({ person: 'Pin Neighbor', near: 'nope' }).error, /No pinned contact/);
+  // Off-globe coordinates must be refused, not stored for MapLibre to drop.
+  assert.match(toolByName.pin_contact.run({ person: 'Pin Anchor', lat: 999, lng: 0 }).error, /not on Earth/);
+
+  assert.equal(toolByName.pin_contact.run({ person: 'Pin Anchor', clear: true }).unpinned, 'Pin Anchor');
+  const cleared = db.prepare('SELECT lat, lng FROM people WHERE name = ?').get('Pin Anchor');
+  assert.equal(cleared.lat, null);
+  assert.equal(cleared.lng, null);
+
+  toolByName.delete_person.run({ person: 'Pin Anchor' });
+  toolByName.delete_person.run({ person: 'Pin Neighbor' });
+});
+
+// A habit can feed a goal (v0.127.0). The wire is source_filter.entity_ids, so
+// checking OTHER habits must not move this goal — that was the whole failure
+// mode of the old `habits` preset, which counted every check-in you had.
+test('a habit-fed goal counts only its own habit check-ins', () => {
+  const mine = db.prepare("INSERT INTO habits (name) VALUES ('Fed Habit')").run().lastInsertRowid;
+  const other = db.prepare("INSERT INTO habits (name) VALUES ('Other Habit')").run().lastInsertRowid;
+
+  const g = createGoal({
+    title: 'Fed Goal', target_value: 5, metric_type: 'count', cadence: 'weekly', habit_id: mine,
+  });
+  assert.ok(!g.error, g.error);
+  assert.deepEqual(JSON.parse(g.source_filter), { event_types: ['habit.checked'], entity_ids: [mine] });
+
+  const check = (habitId, date) => recordActivity({
+    source: 'habits', event_type: 'habit.checked', entity_id: Number(habitId),
+    occurred_at: `${date} 12:00:00`, metadata: { date }, dedupe_key: `habits:habit.checked:${habitId}:${date}`,
+  });
+  const d = dateStr();
+  check(mine, d);
+  check(other, d);
+
+  const row = db.prepare('SELECT * FROM goals WHERE id = ?').get(g.id);
+  assert.equal(goalView(row).current, 1, 'only the attached habit counts');
+
+  // A bad habit_id is refused up front rather than silently freezing the bar.
+  assert.match(createGoal({ title: 'Ghost', habit_id: 999999 }).error, /no habit with id/);
+
+  db.prepare('DELETE FROM goals WHERE id = ?').run(g.id);
+  db.prepare('DELETE FROM habits WHERE id IN (?, ?)').run(mine, other);
 });
 
 test('delete_goal sweeps its meta score entries, keeps real activity', () => {
@@ -751,4 +841,98 @@ test('delete_goal sweeps its meta score entries, keeps real activity', () => {
   const del = toolByName.delete_goal.run({ goal: 'Purge Goal' });
   assert.equal(del.deleted, 'Purge Goal');
   assert.equal(db.prepare('SELECT COUNT(*) c FROM goals WHERE id = ?').get(g.id).c, 0);
+});
+
+// --- mark_attendance by voice (v0.116.0) -------------------------------------
+// The point of these: a person says "I went to web programming today", not an
+// occurrence id. The tool has to resolve a partial class name + a spoken date,
+// refuse rather than guess when the class doesn't meet that day, and be able to
+// take a mark back.
+
+test('mark_attendance resolves a partial class name + a spoken date', () => {
+  const today = dateStr(); // local, matching the tool — see addToday's note
+  const cls = toolByName.create_class.run({
+    name: 'WEB PROGRAMMING II', days: 'Mon,Tue,Wed,Thu,Fri,Sat,Sun',
+    start_time: '10:10', end_time: '11:05',
+    term_start: addToday(-14), term_end: addToday(14),
+  });
+
+  const out = toolByName.mark_attendance.run({ class_name: 'web programming', status: 'attended' });
+  assert.equal(out.ok, true);
+  assert.equal(out.date, today, 'no date given means today');
+  assert.equal(out.status, 'attended');
+
+  const y = toolByName.mark_attendance.run({
+    class_name: 'web programming', date: 'yesterday', status: 'missed',
+  });
+  assert.equal(y.date, addToday(-1));
+  assert.equal(y.status, 'missed');
+  assert.match(y.note, /absence email/i);
+
+  // …and the record reads back through the tool ICE answers questions with.
+  const rec = toolByName.attendance_record.run({ class_name: 'web programming' });
+  assert.equal(rec.count, 1);
+  assert.equal(rec.classes[0].attended, 1);
+  assert.equal(rec.classes[0].missed, 1);
+  assert.equal(rec.classes[0].rate, 50);
+  assert.equal(rec.classes[0].class_id, cls.id);
+});
+
+test('clear un-marks a mistake and cancels the absence email it queued', () => {
+  const queued = () => db.prepare(
+    `SELECT COUNT(*) n FROM email_log WHERE status = 'queued'`
+  ).get().n;
+  assert.ok(queued() >= 1, 'the missed mark above queued one');
+
+  const out = toolByName.mark_attendance.run({
+    class_name: 'web programming', date: 'yesterday', status: 'clear',
+  });
+  assert.equal(out.cleared, true);
+  assert.equal(out.status, 'pending', 'a meeting that already happened goes back to pending');
+  assert.equal(queued(), 0, 'the apology for a class they did attend is withdrawn');
+});
+
+test('a class that does not meet that day is refused, never guessed', () => {
+  toolByName.create_class.run({
+    name: 'DATABASE PROGRAMMING', days: 'Tue,Thu', start_time: '11:10', end_time: '12:35',
+    term_start: addToday(-14), term_end: addToday(14),
+  });
+  // Pick a date this Tue/Thu class certainly has no meeting on: 3 years out.
+  const out = toolByName.mark_attendance.run({
+    class_name: 'database programming', date: '2029-01-01', status: 'attended',
+  });
+  assert.match(out.error, /doesn't meet on 2029-01-01/);
+  assert.match(out.error, /Nearest meetings/);
+
+  assert.match(
+    toolByName.mark_attendance.run({ class_name: 'nothing like this', status: 'attended' }).error,
+    /No classes match/
+  );
+  assert.match(
+    toolByName.mark_attendance.run({ status: 'attended' }).error,
+    /Say which class/
+  );
+  assert.match(
+    toolByName.mark_attendance.run({ class_name: 'web programming', date: 'last tuesday', status: 'attended' }).error,
+    /Can't read/
+  );
+});
+
+test('attendance_record surfaces the meetings that are still unrecorded', () => {
+  const rec = toolByName.attendance_record.run({ class_name: 'database programming' });
+  const row = rec.classes[0];
+  assert.equal(row.attended + row.missed + row.excused, 0);
+  assert.equal(row.rate, null, 'no verdicts yet is null, not 0%');
+  assert.ok(row.unrecorded_count > 0, 'past meetings with no verdict are the actionable half');
+  assert.ok(row.unrecorded_recent.every((d) => d <= dateStr()));
+});
+
+test('every attendance verdict goes on the os_events bus (the tab reloads off it)', () => {
+  const before = listEvents({ source: 'classes', limit: 200 }).length;
+  toolByName.mark_attendance.run({ class_name: 'web programming', status: 'excused' });
+  const kinds = listEvents({ source: 'classes', limit: 200 }).map((e) => e.kind);
+  assert.ok(kinds.length > before);
+  assert.ok(kinds.includes('class.excused'), 'excused is announced too, not just absences');
+  assert.ok(kinds.includes('class.attended'));
+  assert.ok(kinds.includes('class.skipped'), 'the original absence kind keeps its name');
 });

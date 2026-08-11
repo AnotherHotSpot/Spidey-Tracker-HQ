@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import 'dotenv/config';
 import { singleton } from './runtime.js';
 import { weightFor } from './lib/scoring.js';
+import { migrateLegacyResumes } from './lib/resume/migrate.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dbPath = path.resolve(root, process.env.HQ_DB || 'data/hq.db');
@@ -130,6 +131,21 @@ CREATE TABLE IF NOT EXISTS habit_logs (
   FOREIGN KEY (habit_id) REFERENCES habits(id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS internships (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  company    TEXT NOT NULL,
+  role       TEXT NOT NULL,
+  url        TEXT NOT NULL,            -- where to apply
+  tier       TEXT NOT NULL,            -- company-quality tier: S | A | B
+  fit        TEXT NOT NULL,            -- personal-fit tier: S | A | B | C
+  pay        TEXT,                     -- display string ('$60–102/hr')
+  window     TEXT,                     -- when applications open
+  location   TEXT,
+  applied    INTEGER DEFAULT 0,
+  applied_at TEXT,
+  sort_order INTEGER DEFAULT 0
+);
+
 CREATE TABLE IF NOT EXISTS email_templates (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
   name       TEXT NOT NULL,
@@ -223,20 +239,11 @@ CREATE TABLE IF NOT EXISTS group_members (
   FOREIGN KEY (person_id) REFERENCES people(id) ON DELETE CASCADE
 );
 
-CREATE TABLE IF NOT EXISTS map_items (
-  id         INTEGER PRIMARY KEY AUTOINCREMENT,
-  kind       TEXT NOT NULL,          -- 'marker' | 'line'
-  category   TEXT DEFAULT 'other',   -- food|hotspot|crime|gang|home|other / line: gang|crime|watch|food|safe
-  name       TEXT,
-  notes      TEXT,
-  lat        REAL,                   -- markers
-  lng        REAL,
-  points     TEXT,                   -- lines: JSON [[lat,lng],...]
-  color      TEXT,
-  person_id  INTEGER,                -- home markers link to People
-  created_at TEXT DEFAULT CURRENT_TIMESTAMP,
-  FOREIGN KEY (person_id) REFERENCES people(id) ON DELETE SET NULL
-);
+-- NOTE: map_items used to live here — the Leaflet /map tab's pins and street
+-- lines. That tab was retired in v0.127.0 (it never held a single row) and
+-- personal geography moved to the Spidey Map contacts layer, which pins people
+-- directly via people.lat/lng. Fresh databases no longer create the table; the
+-- migration below drops it from existing ones when it is empty.
 
 -- Productivity tracking (auto-logged; activity_events is the source of truth,
 -- snapshots are disposable rollups).
@@ -259,8 +266,9 @@ CREATE TABLE IF NOT EXISTS goals (
   cadence       TEXT DEFAULT 'weekly',    -- weekly | monthly | yearly
   metric_type   TEXT DEFAULT 'count',     -- count | minutes | currency | percent
   target_value  REAL DEFAULT 1,
-  source_filter TEXT,                     -- JSON {sources:[], event_types:[]}
+  source_filter TEXT,                     -- JSON {sources:[], event_types:[], entity_ids:[]}
   project_id    INTEGER,
+  habit_id      INTEGER,                  -- optional: the habit whose check-ins feed this goal
   period_start  TEXT,
   period_end    TEXT,
   status        TEXT DEFAULT 'active',    -- active | met | missed | archived
@@ -339,30 +347,13 @@ CREATE TABLE IF NOT EXISTS resumes (
   updated_at TEXT
 );
 
-CREATE TABLE IF NOT EXISTS resume_sections (
-  id         INTEGER PRIMARY KEY AUTOINCREMENT,
-  resume_id  INTEGER NOT NULL REFERENCES resumes(id) ON DELETE CASCADE,
-  kind       TEXT DEFAULT 'entries',  -- 'text' (a prose body) | 'entries' (a list)
-  title      TEXT NOT NULL,           -- "Experience"
-  body       TEXT,                    -- used when kind = 'text' (e.g. Summary)
-  sort_order INTEGER DEFAULT 0
-);
-
-CREATE TABLE IF NOT EXISTS resume_entries (
-  id           INTEGER PRIMARY KEY AUTOINCREMENT,
-  section_id   INTEGER NOT NULL REFERENCES resume_sections(id) ON DELETE CASCADE,
-  title        TEXT,                  -- role / degree / project / skill group
-  organization TEXT,                  -- employer / school
-  location     TEXT,
-  start_date   TEXT,                  -- freeform ("Jun 2025") — resumes aren't ISO
-  end_date     TEXT,
-  current      INTEGER DEFAULT 0,     -- 1 = "Present"
-  bullets      TEXT,                  -- JSON array of strings
-  sort_order   INTEGER DEFAULT 0
-);
-
-CREATE INDEX IF NOT EXISTS idx_rsec_resume  ON resume_sections(resume_id, sort_order);
-CREATE INDEX IF NOT EXISTS idx_rent_section ON resume_entries(section_id, sort_order);
+-- NOTE: resume_sections and resume_entries used to live here. The document now
+-- lives whole in resumes.data as a Reactive-Resume-v5 JSON document (see
+-- lib/resume/schema.js), so fresh databases no longer create those tables.
+-- Existing databases still have them — backend/lib/resume/migrate.js reads them
+-- once to build data, then nothing touches them again. They are dropped in a
+-- later release; until then anything that references them must tolerate their
+-- absence (see backend/reset.js).
 
 CREATE INDEX IF NOT EXISTS idx_ae_occurred ON activity_events(occurred_at);
 CREATE INDEX IF NOT EXISTS idx_ae_source   ON activity_events(source, occurred_at);
@@ -412,12 +403,43 @@ singleton('db.schema', () => {
   ensureColumn('people', 'birthday', 'TEXT');
   ensureColumn('people', 'pos_x', 'REAL');
   ensureColumn('people', 'pos_y', 'REAL');
+  // v0.127.0 — contacts moved onto the Spidey Map, so a person now carries a
+  // real-world pin instead of only a free-text `location`. Both NULL = "no pin
+  // placed yet"; the contact still lists, it just isn't on the map.
+  ensureColumn('people', 'lat', 'REAL');
+  ensureColumn('people', 'lng', 'REAL');
   ensureColumn('tasks', 'repeat', "TEXT DEFAULT 'none'"); // none | daily | weekly | monthly
-  ensureColumn('map_items', 'weight', 'INTEGER'); // line thickness (px)
-  ensureColumn('map_items', 'dash', 'INTEGER DEFAULT 0'); // 1 = dashed line
+  // Which completed task auto-created this one. Undoing a completion has to be
+  // able to find (and remove) the follow-up it spawned, or reopening leaves two
+  // open copies of the same chore behind.
+  ensureColumn('tasks', 'spawned_from', 'INTEGER');
   ensureColumn('goals', 'category', 'TEXT'); // life-area tag
   ensureColumn('goals', 'recurring', 'INTEGER DEFAULT 0'); // auto re-arm each period
   ensureColumn('goals', 'milestone_pct', 'INTEGER DEFAULT 0'); // highest milestone announced
+  // v0.127.0 — a goal can be fed by ONE habit: checking the habit logs a
+  // habit.checked event that goalProgress counts through source_filter's
+  // entity_ids. This is what stopped "study daily" (habit) and "20 study
+  // sessions" (goal) from being two dead trackers of the same intention.
+  ensureColumn('goals', 'habit_id', 'INTEGER');
+
+  // v0.127.0 — the Leaflet /map tab is gone; contacts live on the Spidey Map.
+  // Guarded on emptiness: an unused table is dropped, but a database that
+  // actually holds pins keeps them rather than having them destroyed by an
+  // upgrade. Nothing reads map_items after this release either way.
+  if (db.prepare("SELECT COUNT(*) n FROM sqlite_master WHERE type='table' AND name='map_items'").get().n) {
+    if (!db.prepare('SELECT COUNT(*) n FROM map_items').get().n) db.exec('DROP TABLE map_items');
+  }
+  ensureColumn('resumes', 'style', 'TEXT'); // legacy look {template,font,accent,size,density} — read once by the migration
+  ensureColumn('resumes', 'data', 'TEXT');          // the résumé itself: a v5 ResumeData JSON document
+  ensureColumn('resumes', 'legacy_json', 'TEXT');   // pre-migration snapshot — the rollback artifact
+  ensureColumn('resumes', 'schema_version', 'INTEGER DEFAULT 0');
+
+  // Convert any résumé still on the old relational schema into a `data`
+  // document. Idempotent, and a no-op once every row has one.
+  const resumeMigration = migrateLegacyResumes(db);
+  if (resumeMigration.migrated) {
+    console.log(`[db] migrated ${resumeMigration.migrated} résumé(s) to the v5 document schema`);
+  }
 
   const insertSetting = db.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)');
   for (const [k, v] of Object.entries(DEFAULT_SETTINGS)) insertSetting.run(k, v);

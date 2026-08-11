@@ -44,6 +44,25 @@ export function checkBudgetAlert(tx) {
   }
 }
 
+/**
+ * Reject a transaction the ledger cannot represent honestly.
+ * `insertTx` coerces with `Math.abs(Number(x)) || 0`, so before this existed a
+ * non-numeric amount was stored as a silent $0 row and a typo'd date became a
+ * transaction that belonged to no month. Returns an error string, or null.
+ */
+export function validateTx(t = {}) {
+  if (!t.date || !/^\d{4}-\d{2}-\d{2}/.test(String(t.date))) {
+    return 'date must be YYYY-MM-DD';
+  }
+  const amount = Number(t.amount);
+  if (!Number.isFinite(amount)) return `amount "${t.amount}" is not a number`;
+  if (Math.abs(amount) === 0) return 'amount must not be zero';
+  if (t.type != null && !['income', 'expense'].includes(t.type)) {
+    return 'type must be income or expense';
+  }
+  return null;
+}
+
 /** Insert a transaction. Shared by the API and the agent's log_expense tool. */
 export function insertTx(t) {
   return db

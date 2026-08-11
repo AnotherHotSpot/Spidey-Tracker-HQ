@@ -48,7 +48,7 @@ const insClass = db.prepare(
 );
 const cs = insClass.run(
   'CS 361 — Software Engineering',
-  'Engineering Hall 210',
+  'Kelley Engineering 1003',
   'Mon,Wed,Fri',
   '10:00',
   '10:50',
@@ -63,7 +63,7 @@ const cs = insClass.run(
 ).lastInsertRowid;
 const math = insClass.run(
   'MATH 254 — Vector Calculus',
-  'Science Center 149',
+  'Weniger 149',
   'Tue,Thu',
   '13:00',
   '14:20',

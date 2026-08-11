@@ -99,44 +99,15 @@ echo "  Building HQ..."
 npm run build
 
 # ------------------------------------------------------------- local model --
-# If this machine has no Claude Code login, Jarvis will run on a local Ollama
-# model (free, offline). Best effort: install Ollama where we cleanly can and
-# pre-download the default model on machines with the memory for it. Every
-# failure here is non-fatal — the in-app setup wizard covers the same ground.
-if [ ! -f "$HOME/.claude/.credentials.json" ]; then
-  (
-    set +e
-    if ! command -v ollama >/dev/null 2>&1; then
-      if [ "$(uname -s)" = "Darwin" ]; then
-        if command -v brew >/dev/null 2>&1; then
-          echo "  No Claude login found — installing Ollama (free local brain for Jarvis)..."
-          brew install --quiet ollama && brew services start ollama >/dev/null 2>&1
-        else
-          echo "  Tip: install Ollama from https://ollama.com and Jarvis runs free + fully local."
-        fi
-      else
-        echo "  No Claude login found — installing Ollama (free local brain for Jarvis)..."
-        curl -fsSL https://ollama.com/install.sh | sh
-      fi
-    fi
-    if command -v ollama >/dev/null 2>&1; then
-      ollama list >/dev/null 2>&1 || { (nohup ollama serve >/dev/null 2>&1 &) ; sleep 3; }
-      if [ "$(uname -s)" = "Darwin" ]; then
-        mem_gb=$(( $(sysctl -n hw.memsize 2>/dev/null || echo 0) / 1073741824 ))
-      else
-        mem_gb=$(( $(awk '/MemTotal/ {print $2}' /proc/meminfo 2>/dev/null || echo 0) / 1048576 ))
-      fi
-      if [ "$mem_gb" -ge 12 ]; then
-        if ! ollama list 2>/dev/null | grep -q '^granite4.1:8b'; then
-          echo "  Downloading Jarvis's local model (granite4.1:8b, ~5 GB) in the background..."
-          (nohup ollama pull granite4.1:8b >/dev/null 2>&1 &)
-        fi
-      else
-        echo "  Under 12 GB RAM — the setup wizard will fetch a smaller local model instead."
-      fi
-    fi
-  ) || true
-fi
+# HQ ships with a FREE, FULLY LOCAL brain: Ollama. This installs it (brew on
+# macOS, the official script on Linux) if needed, starts the server, and pulls
+# the model sized to this machine's RAM — so the AI agent works out of the box
+# with no account and nothing leaving the machine. Best effort and non-fatal:
+# HQ still opens if it's skipped, and `npm run os:model` re-runs it any time.
+# Prefer Claude/OpenAI/Gemini? A Claude Code login is picked up automatically;
+# other providers are one edit in config/os.toml (see docs/SETUP.md).
+echo "  Setting up the local AI model (Ollama)..."
+node scripts/ollama-setup.mjs || echo "  (Local-model setup skipped; run 'npm run os:model' any time.)"
 
 # ---------------------------------------------------------------- launcher --
 # A tiny wrapper script both launchers share. GUI-launched apps get a minimal
@@ -208,5 +179,6 @@ DESKTOP
   (nohup "$HQ_DIR/.launcher/hq" >/dev/null 2>&1 &)
 fi
 
-echo "  First launch shows the setup wizard — everything is skippable."
+echo "  The AI agent runs on a free local model; add Claude/OpenAI/Gemini any"
+echo "  time (see docs/SETUP.md). Set your name and more in Settings."
 echo ""

@@ -14,26 +14,27 @@ import { useEffect, useState, useRef, useCallback, useMemo } from 'react';
 import dynamic from 'next/dynamic';
 import './osiris.css';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Layers, BarChart3, Newspaper, Search, X, Globe, MapPinned, Radar, Satellite, Moon, ExternalLink, AlertTriangle, Activity, Database, Wifi, Play, Network, Crosshair, Bluetooth, Pentagon } from 'lucide-react';
+import { Layers, BarChart3, Newspaper, Search, X, Globe, MapPinned, Radar, Satellite, Moon, ExternalLink, AlertTriangle, Activity, Database, Wifi, Play, Network, Crosshair, Bluetooth, Pentagon, Users } from 'lucide-react';
 import IntelFeed from '@/components/osiris/IntelFeed';
 import MarketsPanel from '@/components/osiris/MarketsPanel';
 import ScmPanel from '@/components/osiris/ScmPanel';
 import SearchBar from '@/components/osiris/SearchBar';
 import ScaleBar from '@/components/osiris/ScaleBar';
 import ErrorBoundary from '@/components/osiris/ErrorBoundary';
-import SharePanel from '@/components/osiris/SharePanel';
 import ViewPresets from '@/components/osiris/ViewPresets';
+import { SpiderMarkPaths } from '@/components/spiderMark';
 import KeyboardShortcuts from '@/components/osiris/KeyboardShortcuts';
 import GlobalStatusBar from '@/components/osiris/GlobalStatusBar';
 import LiveAlerts from '@/components/osiris/LiveAlerts';
 import WorldRemote from '@/components/osiris/WorldRemote';
 import ArcGISPanel from '@/components/osiris/ArcGISPanel';
+import ContactsPanel, { groupColor, groupIdsOf, type Contact, type ContactGroup } from '@/components/osiris/ContactsPanel';
+import { api } from '@/lib/api';
 const OsirisMap = dynamic(() => import('@/components/osiris/OsirisMap'), { ssr: false });
 const LayerPanel = dynamic(() => import('@/components/osiris/LayerPanel'));
 const CameraViewer = dynamic(() => import('@/components/osiris/CameraViewer'));
 const OsintPanel = dynamic(() => import('@/components/osiris/OsintPanel'));
 const EntityGraphPanel = dynamic(() => import('@/components/osiris/EntityGraphPanel'));
-const TokenPanel = dynamic(() => import('@/components/osiris/TokenPanel'));
 function useIsMobile() {
   const [isMobile, setIsMobile] = useState(false);
   useEffect(() => {
@@ -118,6 +119,9 @@ export default function Dashboard() {
   const [showScmPanel, setShowScmPanel] = useState(true);
   const [showIntel, setShowIntel] = useState(false);
   const [showEntityGraph, setShowEntityGraph] = useState(false);
+  const [showContacts, setShowContacts] = useState(false);
+  const [contacts, setContacts] = useState<Contact[]>([]);
+  const [contactGroups, setContactGroups] = useState<ContactGroup[]>([]);
   const [showDesktopSearch, setShowDesktopSearch] = useState(false);
 
   // Region presets start COLLAPSED. Rendered open, that panel is ~340px tall and
@@ -142,10 +146,19 @@ export default function Dashboard() {
   const [scanTargets, setScanTargets] = useState<any[]>([]);
   const [entityGraphTarget, setEntityGraphTarget] = useState<{ type: string; id: string; label?: string; properties?: Record<string, any> } | null>(null);
   const [demoMode, setDemoMode] = useState(false);
-  const [osirisTheme, setOsirisTheme] = useState<'core'|'ghost'>('core');
-
+  // Theme class goes on the .osiris-root element below, NOT document.body:
+  // osiris.css is scoped under .osiris-root (a body class matches nothing), and
+  // assigning body.className wiped every class HQ's shell put there. 'spidey'
+  // (HQ addition, red/blue tracker palette) is the default; choice persists.
+  const [osirisTheme, setOsirisTheme] = useState<'spidey'|'core'|'ghost'>('spidey');
   useEffect(() => {
-    document.body.className = osirisTheme === 'core' ? '' : `theme-${osirisTheme}`;
+    try {
+      const saved = localStorage.getItem('osiris_theme');
+      if (saved === 'spidey' || saved === 'core' || saved === 'ghost') setOsirisTheme(saved);
+    } catch { /* private mode */ }
+  }, []);
+  useEffect(() => {
+    try { localStorage.setItem('osiris_theme', osirisTheme); } catch { /* private mode */ }
   }, [osirisTheme]);
 
   const isMobile = useIsMobile();
@@ -191,6 +204,39 @@ export default function Dashboard() {
     cf_outages: false,
     cf_attacks: false,
   });
+
+  // Session persistence (HQ addition): layer toggles and map style/projection
+  // come back the way you left them. Only keys that still exist in the defaults
+  // are restored, so removed layers don't linger and new ones keep their
+  // default state. Restoring toggles fetches nothing by itself — every fetch
+  // still goes through the `live` gate below.
+  useEffect(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('osiris_layers') || 'null');
+      if (saved && typeof saved === 'object') {
+        setActiveLayers((prev) => {
+          const merged = { ...prev };
+          for (const k of Object.keys(merged) as Array<keyof typeof merged>) {
+            if (typeof saved[k] === 'boolean') merged[k] = saved[k];
+          }
+          return merged;
+        });
+      }
+      const style = localStorage.getItem('osiris_map_style');
+      if (style === 'dark' || style === 'satellite') setMapStyle(style);
+      const proj = localStorage.getItem('osiris_map_projection');
+      if (proj === 'globe' || proj === 'mercator') setMapProjection(proj);
+    } catch { /* private mode / corrupt JSON */ }
+  }, []);
+  useEffect(() => {
+    try { localStorage.setItem('osiris_layers', JSON.stringify(activeLayers)); } catch { /* private mode */ }
+  }, [activeLayers]);
+  useEffect(() => {
+    try {
+      localStorage.setItem('osiris_map_style', mapStyle);
+      localStorage.setItem('osiris_map_projection', mapProjection);
+    } catch { /* private mode */ }
+  }, [mapStyle, mapProjection]);
   // ── THE OPT-IN NETWORK GATE (HQ addition) ──────────────────────────────
   //
   // HQ is a local-first app. Before OSIRIS it made exactly two outbound calls
@@ -217,6 +263,35 @@ export default function Dashboard() {
     const splashTimer = setTimeout(() => setShowSplash(false), 2500);
     return () => clearTimeout(splashTimer);
   }, []);
+
+  // ── CONTACTS (HQ) ──
+  // Deliberately NOT gated on `live` and deliberately NOT routed through
+  // fetchEndpoint: /api/people and /api/groups are HQ's own loopback routes,
+  // so loading them leaves nothing on the machine and breaks no promise the
+  // standby screen makes. The upside is that the address book is usable before
+  // GO LIVE — only the pins need the map, which is what actually costs network.
+  const loadContacts = useCallback(() => {
+    Promise.all([api.get('/people'), api.get('/groups')])
+      .then(([p, g]) => { setContacts(p || []); setContactGroups(g || []); })
+      .catch(() => { /* contacts stay empty; the rest of the console is unaffected */ });
+  }, []);
+  useEffect(loadContacts, [loadContacts]);
+
+  // Resolve each contact's pin colour from their first group once, here, rather
+  // than inside the map's render loop.
+  const contactPins = useMemo(() => {
+    const byId = new Map(contactGroups.map((g) => [g.id, g]));
+    return contacts
+      .filter((c) => c.lat != null && c.lng != null)
+      .map((c) => {
+        const g = byId.get(groupIdsOf(c)[0]);
+        return {
+          id: c.id, name: c.name, location: c.location, notes: c.notes,
+          lat: c.lat as number, lng: c.lng as number,
+          color: groupColor(g), group: g?.name ?? null,
+        };
+      });
+  }, [contacts, contactGroups]);
 
   // On mount: geolocate by IP and fly to user's city (after splash/map init)
   //
@@ -303,7 +378,7 @@ export default function Dashboard() {
       if (e.key === 'g') setMapProjection(p => p === 'globe' ? 'mercator' : 'globe');
       if ((e.ctrlKey || e.metaKey) && e.key === 'f') {
         e.preventDefault();
-        setShowDesktopSearch(true); setShowIntel(false); setShowMarkets(false); setShowAlerts(false);
+        setShowDesktopSearch(true); setShowIntel(false); setShowMarkets(false); setShowAlerts(false); setShowContacts(false);
       }
     };
     const fsHandler = () => setIsFullscreen(!!document.fullscreenElement);
@@ -696,7 +771,7 @@ export default function Dashboard() {
 
 
   return (
-    <main className="osiris-root absolute inset-0 w-full h-full bg-[var(--bg-void)] overflow-hidden">
+    <main className={`osiris-root ${osirisTheme === 'core' ? '' : `theme-${osirisTheme}`} absolute inset-0 w-full h-full bg-[var(--bg-void)] overflow-hidden`}>
 
       {/* ── STANDBY GATE (HQ addition) ──
           Covers the console until the user opts in. See the `live` state above:
@@ -709,7 +784,7 @@ export default function Dashboard() {
         >
           <div className="flex flex-col items-center gap-2">
             <span className="hud-label" style={{ fontSize: '10px', letterSpacing: '0.3em', color: 'var(--gold-primary)' }}>
-              OSIRIS · STANDBY
+              SPIDEY MAP · STANDBY
             </span>
             <h2 className="font-mono font-bold tracking-wider" style={{ fontSize: '20px', color: 'var(--text-heading)' }}>
               No feeds are running
@@ -717,7 +792,7 @@ export default function Dashboard() {
           </div>
 
           <p className="font-mono max-w-md leading-relaxed" style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>
-            HQ is local-first, so OSIRIS stays dark until you say otherwise. Going live
+            HQ is local-first, so the Spidey Map stays dark until you say otherwise. Going live
             starts polling roughly 40 external intelligence sources — USGS, NOAA, NASA
             FIRMS, ADS-B, GDELT, news RSS and public CCTV. Those services will see this
             machine&apos;s IP address.
@@ -729,17 +804,51 @@ export default function Dashboard() {
             style={{
               fontSize: '12px',
               color: 'var(--gold-primary)',
-              background: 'rgba(212,175,55,0.10)',
-              border: '1px solid rgba(212,175,55,0.45)',
-              boxShadow: '0 0 24px rgba(212,175,55,0.15)',
+              background: 'rgba(var(--gold-rgb),0.10)',
+              border: '1px solid rgba(var(--gold-rgb),0.45)',
+              boxShadow: '0 0 24px rgba(var(--gold-rgb),0.15)',
             }}
           >
             ◆ GO LIVE
           </button>
 
+          {/* Contacts are local rows in hq.db, so looking up a friend should not
+              cost you 40 external feeds. The panel opens right here on standby;
+              only PIN HERE stays disabled, because placing a pin needs the map
+              (and the map is exactly what going live pays for). */}
+          <button
+            onClick={() => setShowContacts((v) => !v)}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded font-mono tracking-[0.2em] transition-colors"
+            style={{
+              fontSize: '9px',
+              color: showContacts ? 'var(--gold-primary)' : 'var(--text-secondary)',
+              border: `1px solid ${showContacts ? 'rgba(var(--gold-rgb),0.45)' : 'var(--border-primary)'}`,
+              background: showContacts ? 'rgba(var(--gold-rgb),0.10)' : 'transparent',
+            }}
+          >
+            <Users className="w-3 h-3" />
+            CONTACTS
+            <span style={{ opacity: 0.6 }}>({contacts.length})</span>
+          </button>
+
           <p className="font-mono" style={{ fontSize: '9px', color: 'var(--text-muted)' }}>
-            RECON tools work without this — they only reach out when you run a lookup.
+            RECON tools and contacts work without this — they only reach out when you run a lookup.
           </p>
+        </div>
+      )}
+
+      {/* Contacts on the standby screen. The tool strip lives at z-250, under
+          the z-9000 gate, so the panel needs its own layer to be reachable
+          before GO LIVE. Once live, the strip's copy takes over. */}
+      {!live && !showSplash && showContacts && (
+        <div className="absolute right-6 top-1/2 -translate-y-1/2 w-80 z-[9010] pointer-events-auto">
+          <ContactsPanel
+            contacts={contacts}
+            groups={contactGroups}
+            reload={loadContacts}
+            onLocate={(lat, lng) => setFlyToLocation({ lat, lng, zoom: 12, ts: Date.now() })}
+            mapCenter={mapCenter}
+          />
         </div>
       )}
 
@@ -755,7 +864,7 @@ export default function Dashboard() {
           >
             {/* ── Scanline CRT overlay ── */}
             <div className="absolute inset-0 pointer-events-none z-[1]" style={{
-              backgroundImage: 'repeating-linear-gradient(0deg, transparent, transparent 2px, rgba(212,175,55,0.015) 2px, rgba(212,175,55,0.015) 4px)',
+              backgroundImage: 'repeating-linear-gradient(0deg, transparent, transparent 2px, rgba(var(--gold-rgb),0.015) 2px, rgba(var(--gold-rgb),0.015) 4px)',
               animation: 'splashScanDrift 8s linear infinite',
             }} />
 
@@ -779,10 +888,10 @@ export default function Dashboard() {
                 animate={{ opacity: 1, scale: 1, rotate: 360 }}
                 transition={{ opacity: { duration: 0.6 }, scale: { duration: 0.8, ease: 'easeOut' }, rotate: { duration: 20, repeat: Infinity, ease: 'linear' } }}
                 className="absolute inset-0 rounded-full"
-                style={{ border: '1px solid rgba(212,175,55,0.2)' }}
+                style={{ border: '1px solid rgba(var(--gold-rgb),0.2)' }}
               >
-                <div className="absolute top-0 left-1/2 -translate-x-1/2 -translate-y-1/2 w-2 h-2 rounded-full" style={{ background: 'var(--gold-primary)', boxShadow: '0 0 12px var(--gold-primary), 0 0 24px rgba(212,175,55,0.3)' }} />
-                <div className="absolute bottom-0 left-1/2 -translate-x-1/2 translate-y-1/2 w-1 h-1 rounded-full" style={{ background: 'rgba(212,175,55,0.5)', boxShadow: '0 0 6px rgba(212,175,55,0.3)' }} />
+                <div className="absolute top-0 left-1/2 -translate-x-1/2 -translate-y-1/2 w-2 h-2 rounded-full" style={{ background: 'var(--gold-primary)', boxShadow: '0 0 12px var(--gold-primary), 0 0 24px rgba(var(--gold-rgb),0.3)' }} />
+                <div className="absolute bottom-0 left-1/2 -translate-x-1/2 translate-y-1/2 w-1 h-1 rounded-full" style={{ background: 'rgba(var(--gold-rgb),0.5)', boxShadow: '0 0 6px rgba(var(--gold-rgb),0.3)' }} />
               </motion.div>
 
               {/* Middle ring — faster counter-clockwise */}
@@ -803,7 +912,7 @@ export default function Dashboard() {
                 animate={{ opacity: 1, scale: 1, rotate: 360 }}
                 transition={{ opacity: { duration: 0.6, delay: 0.3 }, scale: { duration: 0.8, delay: 0.3, ease: 'easeOut' }, rotate: { duration: 7, repeat: Infinity, ease: 'linear' } }}
                 className="absolute rounded-full"
-                style={{ inset: '40px', border: '1px solid rgba(212,175,55,0.25)' }}
+                style={{ inset: '40px', border: '1px solid rgba(var(--gold-rgb),0.25)' }}
               >
                 <div className="absolute top-0 left-1/4 -translate-y-1/2 w-1.5 h-1.5 rounded-full" style={{ background: 'var(--gold-primary)', boxShadow: '0 0 8px var(--gold-primary)' }} />
               </motion.div>
@@ -814,17 +923,17 @@ export default function Dashboard() {
                 animate={{ opacity: 1, scale: 1 }}
                 transition={{ delay: 0.4, duration: 0.6, ease: [0.34, 1.56, 0.64, 1] }}
                 className="relative w-12 h-12 rounded-full flex items-center justify-center"
-                style={{ border: '2px solid var(--gold-primary)', boxShadow: '0 0 20px rgba(212,175,55,0.15), inset 0 0 20px rgba(212,175,55,0.05)' }}
+                style={{ border: '2px solid var(--gold-primary)', boxShadow: '0 0 20px rgba(var(--gold-rgb),0.15), inset 0 0 20px rgba(var(--gold-rgb),0.05)' }}
               >
                 <motion.div
                   animate={{ opacity: [0.3, 0.8, 0.3] }}
                   transition={{ duration: 2, repeat: Infinity, ease: 'easeInOut' }}
                   className="w-5 h-5 rounded-full"
-                  style={{ background: 'radial-gradient(circle, rgba(212,175,55,0.4) 0%, rgba(212,175,55,0.05) 70%)' }}
+                  style={{ background: 'radial-gradient(circle, rgba(var(--gold-rgb),0.4) 0%, rgba(var(--gold-rgb),0.05) 70%)' }}
                 />
                 {/* Crosshair lines */}
-                <div className="absolute w-[1px] h-full" style={{ background: 'linear-gradient(to bottom, transparent, rgba(212,175,55,0.3), transparent)' }} />
-                <div className="absolute w-full h-[1px]" style={{ background: 'linear-gradient(to right, transparent, rgba(212,175,55,0.3), transparent)' }} />
+                <div className="absolute w-[1px] h-full" style={{ background: 'linear-gradient(to bottom, transparent, rgba(var(--gold-rgb),0.3), transparent)' }} />
+                <div className="absolute w-full h-[1px]" style={{ background: 'linear-gradient(to right, transparent, rgba(var(--gold-rgb),0.3), transparent)' }} />
               </motion.div>
 
               {/* Faint pulsing radar sweep */}
@@ -833,22 +942,22 @@ export default function Dashboard() {
                 animate={{ opacity: [0, 0.15, 0], rotate: [0, 360] }}
                 transition={{ opacity: { duration: 3, repeat: Infinity }, rotate: { duration: 3, repeat: Infinity, ease: 'linear' }, delay: 0.6 }}
                 className="absolute inset-[10px] rounded-full"
-                style={{ background: 'conic-gradient(from 0deg, transparent 0deg, rgba(212,175,55,0.15) 40deg, transparent 80deg)' }}
+                style={{ background: 'conic-gradient(from 0deg, transparent 0deg, rgba(var(--gold-rgb),0.15) 40deg, transparent 80deg)' }}
               />
             </div>
 
-            {/* ── OSIRIS title — letter-by-letter stagger ── */}
+            {/* ── SPIDEY MAP title — letter-by-letter stagger ── */}
             <div className="flex items-center gap-[2px] mb-3 z-[2]">
-              {'OSIRIS'.split('').map((letter, i) => (
+              {'SPIDEY MAP'.split('').map((letter, i) => (
                 <motion.span
                   key={i}
                   initial={{ opacity: 0, y: 20, filter: 'blur(8px)' }}
                   animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
                   transition={{ delay: 0.5 + i * 0.08, duration: 0.5, ease: 'easeOut' }}
                   className="text-4xl md:text-5xl font-bold tracking-[0.5em] font-mono"
-                  style={{ color: 'var(--text-heading)', textShadow: '0 0 30px rgba(212,175,55,0.2)' }}
+                  style={{ color: 'var(--text-heading)', textShadow: '0 0 30px rgba(var(--gold-rgb),0.2)' }}
                 >
-                  {letter}
+                  {letter === ' ' ? ' ' : letter}
                 </motion.span>
               ))}
             </div>
@@ -862,7 +971,7 @@ export default function Dashboard() {
                 className="overflow-hidden whitespace-nowrap"
               >
                 <p className="text-[10px] md:text-[11px] font-mono tracking-[0.5em] text-[var(--gold-primary)]" style={{ opacity: 0.8 }}>
-                  GLOBAL INTELLIGENCE PLATFORM
+                  FRIENDLY NEIGHBORHOOD INTELLIGENCE
                 </p>
               </motion.div>
             </div>
@@ -870,13 +979,13 @@ export default function Dashboard() {
             {/* ── Multi-stage progress bar ── */}
             <div className="w-64 md:w-80 z-[2]">
               {/* Thin progress track */}
-              <div className="relative w-full h-[2px] rounded-full overflow-hidden" style={{ background: 'rgba(212,175,55,0.1)' }}>
+              <div className="relative w-full h-[2px] rounded-full overflow-hidden" style={{ background: 'rgba(var(--gold-rgb),0.1)' }}>
                 <motion.div
                   initial={{ width: '0%' }}
                   animate={{ width: ['0%', '25%', '50%', '78%', '100%'] }}
                   transition={{ duration: 2.2, delay: 0.5, times: [0, 0.25, 0.5, 0.75, 1], ease: 'easeInOut' }}
                   className="absolute inset-y-0 left-0 rounded-full"
-                  style={{ background: 'linear-gradient(90deg, var(--gold-primary), var(--cyan-primary), var(--gold-primary))', boxShadow: '0 0 12px rgba(212,175,55,0.4)' }}
+                  style={{ background: 'linear-gradient(90deg, var(--gold-primary), var(--cyan-primary), var(--gold-primary))', boxShadow: '0 0 12px rgba(var(--gold-rgb),0.4)' }}
                 />
               </div>
 
@@ -905,7 +1014,7 @@ export default function Dashboard() {
             {/* ── Decorative grid lines ── */}
             <div className="absolute inset-0 pointer-events-none z-[0]" style={{ opacity: 0.03 }}>
               <div className="absolute inset-0" style={{
-                backgroundImage: 'linear-gradient(rgba(212,175,55,0.5) 1px, transparent 1px), linear-gradient(90deg, rgba(212,175,55,0.5) 1px, transparent 1px)',
+                backgroundImage: 'linear-gradient(rgba(var(--gold-rgb),0.5) 1px, transparent 1px), linear-gradient(90deg, rgba(var(--gold-rgb),0.5) 1px, transparent 1px)',
                 backgroundSize: '60px 60px',
               }} />
             </div>
@@ -959,6 +1068,7 @@ export default function Dashboard() {
           flyToLocation={flyToLocation}
           sweepData={sweepData}
           scanTargets={scanTargets}
+          contacts={contactPins}
           demoMode={demoMode}
           theme={osirisTheme}
           arcgisLayers={arcgisLayers.filter(l => l.visible).map(l => ({ id: l.id, title: l.title, geojson: l.geojson, color: l.color, opacity: l.opacity }))}
@@ -1046,14 +1156,13 @@ export default function Dashboard() {
       {/* ── HEADER ── */}
       <motion.div initial={{ opacity: 0, y: -20 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 1, delay: 2.5 }} className={`absolute top-4 z-[200] pointer-events-none flex flex-col`} style={{ left: isMobile ? '24px' : '64px', right: '24px' }}>
         <div className="flex items-center gap-3 w-fit">
-          <svg viewBox="0 0 650 500" className="w-8 h-8 md:w-10 md:h-10 shrink-0 transition-colors duration-500 text-[#D4AF37] drop-shadow-[0_0_8px_rgba(255,215,0,0.5)]" fill="currentColor">
-            <path d="m620.39,364.82c-0.53628-7.2677-1.7767-14.482-5.0286-21.276-9.4786-19.803-33.963-29.34-53.026-19.284-15.333,8.0885-22.563,29.331-13.578,45.149,6.873,12.099,23.072,18.235,35.622,10.228,4.4328-2.828,7.6343-7.2793,8.9938-12.286,1.3595-5.0063,0.68452-10.798-2.9392-15.401-2.2364-2.8407-5.4473-4.7654-9.1114-5.408-3.664-0.64263-8.1708,0.40388-10.875,3.9972-1.7829,2.3692-1.91,4.5449-1.4108,7.1127,0.24961,1.2839,0.78116,2.8399,2.3513,3.9972,1.5702,1.1573,4.2926,1.9424,5.5844,0.58783,1.1069-1.1607-0.67477-3.153-0.73029-4.7559-0.0388-0.83158-0.0772-1.7317,0.26004-2.4745,0.89679-1.1463,1.8493-1.342,3.4682-1.0581,1.6548,0.29023,3.6474,1.4542,4.5851,2.6452v0.0588c2.0224,2.5986,2.3717,5.5943,1.5284,8.6999-0.81645,3.0066-2.8568,5.919-5.4668,7.7006l-0.29391,0.23513c-8.5452,5.4516-18.484,0.70317-23.392-7.9366-6.7162-11.823-1.5113-26.282,10.285-32.505,15.078-7.9537,35.744,1.451,40.36,17.085,4.566,15.464,2.8715,30.938,0.27385,37.511l10.609,0.073c2.5579-12.089,1.9287-15.035,1.9287-22.696z" />
-            <path d="m158.66,157a70.231,70.231,0,0,0,-14.44,42.81,70.235,70.235,0,1,0,140.47,0,70.231,70.231,0,0,0,-14.28,-42.81h-111.75z" />
-            <path d="m140.86,465.53c-6.7333,0-8.7137-5.4462-12.181-25.899-2.4479-14.774-7.1068-28.463-10.502-43.043-3.0219-13.117-5.6425-20.332-9.6694-26.618-6.5526-10.229-6.3011-20.921,0.71691-30.481,6.33-8.6232,6.827-11.121,6.5471-32.901-0.13783-10.725-0.56403-21.286-0.94711-23.468-0.88077-5.0179-4.6148-7.6923-13.904-9.9586-8.4827-2.0695-16.525-2.2933-41.967-1.1681-18.144,0.80245-20.457,0.72323-22.75-0.77901-5.627-3.687-2.9527-8.8405,12.261-23.626,15.69-15.249,23.876-24.688,38.811-44.75,26.839-36.053,30.927-40.83,57.501-49.189,19.575-6.1582,26.691-9.0119,62.031-10.06,24.654-0.7309,38.767,2.5963,45.357,3.3466,25.219,2.8716,66.247,14.877,91.933,26.083,13.581,5.9249,14.042,6.1723,30.115,16.152,11.981,7.4391,18.733,10.459,35.44,15.034,34.886,9.553,56.753,7.7583,92,10.378,9.2579,0.68808,49.298,3.5149,74.5,4.4784,30.689,1.1732,35.835-2.0376,38.423,0.54994,2.0315,2.0315,0.5636,8.1815,0.6024,14.306,0.0237,3.7378-0.18399,7.6642-0.48569,11.602-8.1923-1.424-8.0353-1.3676-26.54-2.9165-1.6808-0.14069-16.718-1.6695-44.5-4.1726-11.867-1.0692-70.326-2.8448-105.5-3.9248-16.997-0.52189-34.357-4.7228-51-1.2347-5.7624,1.2076,2.387-1.1161-16,7.4812-36.313,14.051-55.853,23.79-104.5,32.83-30.774,4.5201-33.208,4.9745-36.376,7.2909-1.7456,1.2764-1.662,1.6171,1.6767,6.8363,3.5642,5.5717,14.275,15.81,29.699,28.389,51.619,43.564,115.05,77.431,162.89,98.598,22.221,9.5122,37.55,14.655,50.108,16.811,61.892,13.654,134.26-9.4938,136.11-56.959,0.0489-1.256,0.49928-6.001-0.1398-12.079-0.44539-4.2357-0.89625-7.3216-2.2932-11.095-3.9795-10.75-12.413-20.407-28.672-21.755-11.746,0.022-20.375,6.1561-23.95,16.17-4.5622,12.78,1.3185,27.071,14.023,29.565,6.6403,1.3038,11.222-0.5256,14.271-4.4679,3.3424-4.3221,3.72-12.026,1.3559-15.634-2.2757-3.4732-7.2459-5.2754-10.824-3.9248-3.6125,1.3636-4.9933,0.36555-0.6538-3.1839,0.38036-0.24867,0.77844-0.4586,1.191-0.63136,6.6675-2.7918,17.127,4.1226,17.913,14.135,0.7119,11.495-7.7045,20.279-19.249,20.94-6.5659,0.37574-14.594-1.9665-20.026-7.8035-13.425-14.428-9.1712-34.885,2.9586-45.762,4.6131-4.1366,7.7535-6.0583,14.065-7.4773,19.37-4.3554,37.69,4.5134,45.528,24.301,3.5645,8.9992,3.7675,16.201,3.8515,23.221,0.70438,58.895-65.742,87.202-131.95,82.517-28.009-2.4123-46.229-6.8095-80.495-20.915-36.58-12.09-143.44-68.32-207.96-120.33-18.846-15.317-30.511-22.813-33.055-21.24-0.61585,0.38062-0.98989,11.992-0.99221,30.802-0.004,28.758-0.1019,30.352-2.0717,33.583-3.2793,5.3791-4.935,17.725-5.9822,44.608-1.6327,41.914-2.675,60.915-3.4439,62.778-1.3963,3.383-7.0306,4.6642-13.289,4.6642zm221.62-252.27c0.41803-2.1707-4.6044-8.6243-11.231-13.08-10.396-6.9893-22.385-11.512-34.092-15.96-71.934-23.518-145.08-20.065-174.03-4.962-10.593,5.1512-14.126,7.777-22.813,15.582-4.1291,3.7102-9.5939,9.7305-12.144,13.379-5.133,7.3428-10.014,13.339-19.014,23.362-9.3026,10.359-14.5,16.774-14.5,17.897,0,1.5721,7.8962,3.1488,17.5,3.5809,81.15,10.292,230.44,14.198,270.32-39.799zm224.18-69.351c-16.558-0.50003-42.467-2.0158-63.5-4.8954-19.525-2.6732-39.047-6.067-58-11.467-17.982-5.123-35.124-12.85-52.5-19.754-7.7243-3.0694-15.32-6.4533-23-9.6318-8.319-3.4429-16.53-7.1723-25-10.224-15.523-5.5928-30.986-11.946-47.239-14.789-41.988-7.3464-85.261-8.7793-127.76-5.4986-23.554,1.8182-46.695,7.7124-69.5,13.878-17.863,4.8293-35.019,11.972-52.5,18.041-5.069,1.761-10.039,6.841-15.177,5.321-5.396-1.6-10.73-7.749-10.317-13.361,0.434-5.884,7.835-9.014,12.753-12.272,16.823-11.146,36.498-17.485,55.661-23.803,19.219-6.3349,38.923-12.127,59.072-14.001,54.326-5.0532,110.09-3.4301,163.5,7.7269,28.29,5.9098,53.945,20.759,81,30.92,31.437,11.806,61.76,27.444,94.5,34.909,33.045,7.534,83.745,9.6292,101.22,9.5911,6.5425-0.0143,6.7685,0.0708,8.3595,3.1475,1.8515,3.5805,3.1256,14.296,1.7926,15.077-1.3395,0.78418-21.593,1.4453-33.376,1.0894z" />
+          {/* Spider mark — shared original art, components/spiderMark.jsx */}
+          <svg viewBox="0 0 32 32" className="w-8 h-8 md:w-10 md:h-10 shrink-0 transition-colors duration-500 text-[var(--gold-primary)] drop-shadow-[0_0_8px_var(--gold-glow)]" fill="currentColor">
+            <SpiderMarkPaths />
           </svg>
           <div className="flex flex-col items-start gap-0.5">
-            <h1 className="text-lg md:text-xl font-bold tracking-[0.4em] text-[#D4AF37] font-mono">OSIRIS</h1>
-            <span className="text-[8px] md:text-[9px] font-mono tracking-[0.2em] opacity-80 uppercase text-[#D4AF37]">OPEN SOURCE INTELLIGENCE</span>
+            <h1 className="text-lg md:text-xl font-bold tracking-[0.4em] text-[var(--gold-primary)] font-mono">SPIDEY MAP</h1>
+            <span className="text-[8px] md:text-[9px] font-mono tracking-[0.2em] opacity-80 uppercase text-[var(--gold-primary)]">OPEN SOURCE INTELLIGENCE</span>
           </div>
         </div>
         <div className="flex items-center gap-3 mt-1.5 pl-[44px] min-w-0 pr-4">
@@ -1101,25 +1210,7 @@ export default function Dashboard() {
         {spaceWeather && <span className="hidden lg:inline" title={`Geomagnetic Storm Index — Kp${spaceWeather.kp_index}`}>SOLAR: <span style={{ color: spaceWeather.storm_color, fontWeight: 700 }}>Kp{spaceWeather.kp_index}</span></span>}
 
         <span className="text-[10px] font-bold tracking-[0.2em] text-[var(--text-muted)] opacity-50">V.4.1</span>
-        
-        <TokenPanel />
-
-        <a href='https://ko-fi.com/M8D41ZYW4Z' target='_blank' rel='noopener noreferrer' className="pointer-events-auto glass-panel px-3 py-1.5 flex items-center gap-1.5 text-[8px] font-mono tracking-widest hover:opacity-80 transition-opacity border-[var(--gold-primary)]/40 bg-[var(--gold-primary)]/10 ml-3 shadow-[0_0_10px_rgba(255,215,0,0.1)]">
-          <div className="w-1.5 h-1.5 rounded-full bg-[var(--gold-primary)] animate-osiris-pulse" />
-          <span className="text-[var(--gold-primary)] font-bold">SUPPORT</span>
-        </a>
       </motion.div>
-
-      {/* ── MOBILE: Compact top status ── */}
-      {isMobile && (
-        <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 2.5 }} className="absolute top-3 right-3 z-[200] pointer-events-auto flex items-center gap-2">
-          <TokenPanel />
-          <a href='https://ko-fi.com/M8D41ZYW4Z' target='_blank' rel='noopener noreferrer' className="glass-panel px-2 py-1 flex items-center gap-1.5 text-[7px] font-mono tracking-widest hover:opacity-80 transition-opacity border-[var(--gold-primary)]/40 bg-[var(--gold-primary)]/10">
-            <div className="w-1 h-1 rounded-full bg-[var(--gold-primary)] animate-osiris-pulse" />
-            <span className="text-[var(--gold-primary)] font-bold">SUPPORT</span>
-          </a>
-        </motion.div>
-      )}
 
 
 
@@ -1128,9 +1219,8 @@ export default function Dashboard() {
 
       {/* Region presets, desktop (HQ addition).
           Upstream rendered ViewPresets ONLY inside the mobile layers drawer, so
-          on a desktop build the whole component — including HQ's HOME
-          cross-link to the /map tab — was unreachable. HQ is desktop-only, so it
-          gets a home here.
+          on a desktop build the whole component — including your saved home
+          region — was unreachable. HQ is desktop-only, so it gets a home here.
 
           left-[120px], NOT left-6: the vertical icon rail occupies the first
           ~80px of the console and `left-6` put this panel straight on top of it.
@@ -1142,12 +1232,10 @@ export default function Dashboard() {
           {/* Expanded panel sits ABOVE the pills so the pills never move. */}
           {showPresets && (
             <div className="pointer-events-auto w-[210px] max-h-[42vh] overflow-y-auto styled-scrollbar">
-              <ViewPresets
-                currentView={mapCenter ? { lat: mapCenter.lat, lng: mapCenter.lng, zoom: mapView.zoom } : null}
-                onNavigate={(lat, lng, zoom) => {
-                  setFlyToLocation({ lat, lng, ts: Date.now() });
-                  setMapView(v => ({ ...v, zoom }));
-                }} />
+              <ViewPresets onNavigate={(lat, lng, zoom) => {
+                setFlyToLocation({ lat, lng, ts: Date.now() });
+                setMapView(v => ({ ...v, zoom }));
+              }} />
             </div>
           )}
 
@@ -1156,12 +1244,12 @@ export default function Dashboard() {
               onClick={() => setShowPresets((v) => !v)}
               className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[9px] font-mono tracking-[0.15em] transition-all hover:scale-[1.02]"
               style={{
-                background: showPresets ? 'rgba(212,175,55,0.14)' : 'var(--bg-panel)',
-                border: `1px solid ${showPresets ? 'rgba(212,175,55,0.4)' : 'var(--border-primary)'}`,
+                background: showPresets ? 'rgba(var(--gold-rgb),0.14)' : 'var(--bg-panel)',
+                border: `1px solid ${showPresets ? 'rgba(var(--gold-rgb),0.4)' : 'var(--border-primary)'}`,
                 color: showPresets ? 'var(--gold-primary)' : 'var(--text-secondary)',
                 backdropFilter: 'blur(12px)',
               }}
-              title="Region presets — jump home, or to any watch region"
+              title="Region presets — jump to your saved home region, or any watch region"
             >
               <span style={{ fontSize: '10px' }}>◈</span>
               REGIONS
@@ -1180,8 +1268,8 @@ export default function Dashboard() {
               }}
               className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[9px] font-mono tracking-[0.15em] transition-all hover:scale-[1.02]"
               style={{
-                background: showDesktopSearch ? 'rgba(212,175,55,0.14)' : 'var(--bg-panel)',
-                border: `1px solid ${showDesktopSearch ? 'rgba(212,175,55,0.4)' : 'var(--border-primary)'}`,
+                background: showDesktopSearch ? 'rgba(var(--gold-rgb),0.14)' : 'var(--bg-panel)',
+                border: `1px solid ${showDesktopSearch ? 'rgba(var(--gold-rgb),0.4)' : 'var(--border-primary)'}`,
                 color: showDesktopSearch ? 'var(--gold-primary)' : 'var(--text-secondary)',
                 backdropFilter: 'blur(12px)',
               }}
@@ -1199,7 +1287,7 @@ export default function Dashboard() {
       {/* ── RIGHT TOOL STRIP (desktop only — mobile uses bottom nav) ── */}
       {!isMobile && <div className="absolute right-2 top-1/2 -translate-y-1/2 flex flex-col gap-2 z-[250] pointer-events-auto bg-black/40 backdrop-blur-sm p-1 rounded-full border border-white/5">
         <div className="relative group">
-          <button onClick={() => { setShowIntel(!showIntel); setShowMarkets(false); setShowAlerts(false); }} className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors ${showIntel ? 'bg-[var(--cyan-primary)]/20' : 'hover:bg-white/10'}`} title="RECON toolkit — port scan, DNS, WHOIS, certs, CVE correlation (not the radio Scanner tab)">
+          <button onClick={() => { setShowIntel(!showIntel); setShowMarkets(false); setShowAlerts(false); setShowContacts(false); }} className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors ${showIntel ? 'bg-[var(--cyan-primary)]/20' : 'hover:bg-white/10'}`} title="RECON toolkit — port scan, DNS, WHOIS, certs, CVE correlation (not the radio Scanner tab)">
             <Radar className={`w-4 h-4 ${showIntel ? 'text-[var(--cyan-primary)]' : 'text-white/60'}`} />
           </button>
           <span className="absolute right-11 top-1/2 -translate-y-1/2 px-2 py-1 text-[8px] font-mono tracking-wider text-white/80 bg-black/80 backdrop-blur-sm rounded whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none">RECON</span>
@@ -1218,8 +1306,34 @@ export default function Dashboard() {
           </AnimatePresence>
         </div>
 
+        {/* CONTACTS (HQ) — the retired /people tab, rehoused. First in the strip
+            because it is the one panel here that is about your life rather than
+            the world, and the only one that works on standby. */}
         <div className="relative group">
-          <button onClick={() => { setShowMarkets(!showMarkets); setShowIntel(false); setShowAlerts(false); }} className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors ${showMarkets ? 'bg-[var(--gold-primary)]/20' : 'hover:bg-white/10'}`} title="Markets — crypto prices, space weather, global indices">
+          <button onClick={() => { setShowContacts(!showContacts); setShowIntel(false); setShowMarkets(false); setShowAlerts(false); setShowEntityGraph(false); }} className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors ${showContacts ? 'bg-[var(--gold-primary)]/20' : 'hover:bg-white/10'}`} title="Contacts — your people, pinned where they are">
+            <Users className={`w-4 h-4 ${showContacts ? 'text-[var(--gold-primary)]' : 'text-white/60'}`} />
+          </button>
+          <span className="absolute right-11 top-1/2 -translate-y-1/2 px-2 py-1 text-[8px] font-mono tracking-wider text-white/80 bg-black/80 backdrop-blur-sm rounded whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none">CONTACTS</span>
+          <AnimatePresence>
+            {/* `live &&`: on standby the gate's own copy above is the visible
+                one — without this both mount and the hidden twin holds a stale
+                draft of whatever you typed into the other. */}
+            {showContacts && live && (
+              <motion.div initial={{ opacity: 0, x: 20 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 20 }} className="absolute right-12 top-1/2 -translate-y-1/2 w-80">
+                <ContactsPanel
+                  contacts={contacts}
+                  groups={contactGroups}
+                  reload={loadContacts}
+                  onLocate={(lat, lng) => setFlyToLocation({ lat, lng, zoom: 12, ts: Date.now() })}
+                  mapCenter={mapCenter}
+                />
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </div>
+
+        <div className="relative group">
+          <button onClick={() => { setShowMarkets(!showMarkets); setShowIntel(false); setShowAlerts(false); setShowContacts(false); }} className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors ${showMarkets ? 'bg-[var(--gold-primary)]/20' : 'hover:bg-white/10'}`} title="Markets — crypto prices, space weather, global indices">
             <BarChart3 className={`w-4 h-4 ${showMarkets ? 'text-[var(--gold-primary)]' : 'text-white/60'}`} />
           </button>
           <span className="absolute right-11 top-1/2 -translate-y-1/2 px-2 py-1 text-[8px] font-mono tracking-wider text-white/80 bg-black/80 backdrop-blur-sm rounded whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none">MARKETS</span>
@@ -1233,7 +1347,7 @@ export default function Dashboard() {
         </div>
 
         <div className="relative group">
-          <button onClick={() => { setShowAlerts(!showAlerts); setShowIntel(false); setShowMarkets(false); setShowEntityGraph(false); }} className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors ${showAlerts ? 'bg-[#FF3D3D]/20' : 'hover:bg-white/10'}`} title="Live Alerts — earthquakes, conflicts, breaking news">
+          <button onClick={() => { setShowAlerts(!showAlerts); setShowIntel(false); setShowMarkets(false); setShowEntityGraph(false); setShowContacts(false); }} className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors ${showAlerts ? 'bg-[#FF3D3D]/20' : 'hover:bg-white/10'}`} title="Live Alerts — earthquakes, conflicts, breaking news">
             <AlertTriangle className={`w-4 h-4 ${showAlerts ? 'text-[#FF3D3D]' : 'text-white/60'}`} />
           </button>
           <span className="absolute right-11 top-1/2 -translate-y-1/2 px-2 py-1 text-[8px] font-mono tracking-wider text-white/80 bg-black/80 backdrop-blur-sm rounded whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none">ALERTS</span>
@@ -1247,7 +1361,7 @@ export default function Dashboard() {
         </div>
 
         <div className="relative group">
-          <button onClick={() => { setShowEntityGraph(!showEntityGraph); setShowIntel(false); setShowMarkets(false); setShowAlerts(false); }} className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors ${showEntityGraph ? 'bg-[#D4AF37]/20' : 'hover:bg-white/10'}`} title="Entity Graph — link analysis between tracked entities">
+          <button onClick={() => { setShowEntityGraph(!showEntityGraph); setShowIntel(false); setShowMarkets(false); setShowAlerts(false); setShowContacts(false); }} className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors ${showEntityGraph ? 'bg-[var(--gold-glow)]' : 'hover:bg-white/10'}`} title="Entity Graph — link analysis between tracked entities">
             <Network className={`w-4 h-4 ${showEntityGraph ? 'text-[var(--gold-primary)]' : 'text-white/60'}`} />
           </button>
           <span className="absolute right-11 top-1/2 -translate-y-1/2 px-2 py-1 text-[8px] font-mono tracking-wider text-white/80 bg-black/80 backdrop-blur-sm rounded whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none">GRAPH</span>
@@ -1449,7 +1563,7 @@ export default function Dashboard() {
                 <div className="px-3 pb-3">
                   <div className="flex items-center justify-between mb-2">
                     <span className="hud-text text-[9px] text-[var(--text-primary)]">
-                      {mobilePanel === 'layers' ? 'LAYERS & STATS' : mobilePanel === 'markets' ? 'MARKETS & INTEL' : mobilePanel === 'intel' ? 'INTEL FEED' : mobilePanel === 'recon' ? 'OSIRIS RECON' : mobilePanel === 'remote' ? 'WORLD REMOTE' : 'SEARCH'}
+                      {mobilePanel === 'layers' ? 'LAYERS & STATS' : mobilePanel === 'markets' ? 'MARKETS & INTEL' : mobilePanel === 'intel' ? 'INTEL FEED' : mobilePanel === 'recon' ? 'SPIDEY RECON' : mobilePanel === 'remote' ? 'WORLD REMOTE' : 'SEARCH'}
                     </span>
                     <button onClick={() => setMobilePanel(null)} className="text-[var(--text-muted)] p-1"><X className="w-4 h-4" /></button>
                   </div>
@@ -1466,7 +1580,7 @@ export default function Dashboard() {
                       </div>
                       <LayerPanel data={data} activeLayers={activeLayers} setActiveLayers={setActiveLayers} isMobile={true} theme={osirisTheme} setTheme={setOsirisTheme} capabilities={capabilities} />
                       <div className="mt-8">
-                        <ViewPresets currentView={mapCenter ? { lat: mapCenter.lat, lng: mapCenter.lng, zoom: mapView.zoom } : null} onNavigate={(lat, lng, zoom) => { setFlyToLocation({ lat, lng, ts: Date.now() }); setMapView(v => ({ ...v, zoom })); setMobilePanel(null); }} />
+                        <ViewPresets onNavigate={(lat, lng, zoom) => { setFlyToLocation({ lat, lng, ts: Date.now() }); setMapView(v => ({ ...v, zoom })); setMobilePanel(null); }} />
                       </div>
                     </>
                   )}
@@ -1475,7 +1589,6 @@ export default function Dashboard() {
                   {mobilePanel === 'search' && (
                     <div className="space-y-2">
                       <SearchBar onLocate={(lat, lng, zoom) => { setFlyToLocation({ lat, lng, zoom, ts: Date.now() }); setMobilePanel(null); }} />
-                      <SharePanel mapView={mapView} activeLayers={activeLayers} mouseCoords={null} />
                     </div>
                   )}
                   {mobilePanel === 'recon' && (

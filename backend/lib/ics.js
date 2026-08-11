@@ -102,6 +102,12 @@ export function buildIcs() {
 }
 
 // Parent tables before children so an FK-off import restores cleanly.
+//
+// `map_items` is retired (v0.127.0) but deliberately still listed: the drop
+// migration in backend/db.js only fires when the table is EMPTY, so a database
+// that actually held pins keeps them — and dropping the name from this list
+// would quietly exclude those rows from every backup taken afterwards. Callers
+// filter through tablesPresent() instead.
 export const TABLES = [
   'settings', 'email_templates', 'classes', 'events', 'occurrences', 'tasks',
   'transactions', 'budgets', 'habits', 'habit_logs', 'email_log',
@@ -109,3 +115,13 @@ export const TABLES = [
   'group_members', 'map_items',
   'projects', 'goals', 'activity_events', 'productivity_snapshots',
 ];
+
+/**
+ * TABLES filtered to the ones this database actually has. Retired tables and
+ * pre-migration leftovers both come and go depending on how old the file is,
+ * and a bare `SELECT * FROM <gone>` turns the whole export into a 500.
+ */
+export function tablesPresent(db) {
+  const exists = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name = ?");
+  return TABLES.filter((t) => !!exists.get(t));
+}

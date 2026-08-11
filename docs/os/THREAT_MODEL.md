@@ -274,6 +274,29 @@ is ever wanted; it is deliberately not built today.
 - HQ auto-commits a git-backed vault before batch writes, so any generated
   content is revertible.
 
+## Threat 8 — The Content Protocol mask (what it does and does not cover)
+
+Content Protocol is a **display** mask for screen shares and screenshots, not
+an access control: `maskJson` rewrites leaf values whose KEY looks like PII
+(`backend/os/content-mask.js`), and the database is never touched.
+
+Two consequences worth stating plainly:
+
+- **It is key-name-based, so it can only hide what it recognises.** The résumé
+  port (v0.113.0) found real gaps: `username`, `awarder`, `issuer` and
+  `publisher` went through untouched while the mask was carefully replacing the
+  employer name two lines above. They are covered now — but a new field with a
+  novel name is unmasked by default, so adding one means checking `keyKind`.
+- **`url` is deliberately NOT masked, and that is a residual risk.** A key-level
+  rule would rewrite the news feed's article links and every other legitimate
+  URL in HQ, so instead the résumé sheet never *renders* a bare URL: the `Link`
+  component in `components/resume/kit.jsx` shows `label`, then the handle, then
+  the hostname. A raw URL reaching the screen through some other surface would
+  still be visible while masked.
+
+Writes while masked are refused with a 409 at the proxy layer, which is what
+stops a client holding masked (fake) data from saving it over the real thing.
+
 ## Out of scope
 
 Physical access, malicious npm dependencies, and the security of Anthropic's

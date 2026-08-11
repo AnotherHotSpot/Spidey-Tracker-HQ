@@ -12,24 +12,39 @@ import { WebSocketServer } from 'ws';
 import { getOsConfig } from '../config.js';
 import { modelsPresent, modelPaths, MODELS_DIR } from './download-models.mjs';
 import { writeKeywordsFile } from './keywords.js';
-import { SentenceSplitter, speakable, parseConfirmation, isConversationEnd, isSubstantiveReply, shouldRelisten, sanitizeTranscript, isLikelyHallucination } from './sentences.js';
-import { runTurn, resolveAction, abortRun, sessionInfo } from '../agent/kernel.js';
+import { SentenceSplitter, speakable, parseConfirmation, isConversationEnd, isSubstantiveReply, shouldRelisten, endsWithQuestion, sanitizeTranscript, isLikelyHallucination, stripWakeWord, splitLongFirstSentence } from './sentences.js';
+import { runTurn, resolveAction, abortRun, sessionInfo, prewarmSession } from '../agent/kernel.js';
+import { closeWarmSession } from '../llm/client.js';
+import { startTrace } from '../trace.js';
 import { emit } from '../events.js';
 import { broadcast, registerWsRoute } from '../ws.js';
 import { live } from './bridge.js';
+import { isLocked, touchActivity } from '../lock.js';
 import {
   matchProtocolCommand, isDeadmanConfirm, setProtocol, setStudyPaused, skipStudyPhase,
   fireDeadman, deadmanAvailable, allEarsActive, registerSpeaker,
 } from '../protocols.js';
 const PERSONAS = {
-  jarvis:
+  spidey:
     'Voice mode: your reply will be spoken aloud. Keep it to one to three short, natural sentences — no markdown, no lists, no URLs, round numbers sensibly. ' +
-    'Persona: a JARVIS-style AI butler — composed, precise, dryly witty, quietly anticipating needs. Address the user as "sir" at most once per reply, where it lands naturally. ' +
+    'Persona: you are Spidey, HQ\'s AI — composed, precise, dryly witty, quietly anticipating needs. If asked your name, it is Spidey. Address the user as "sir" at most once per reply, where it lands naturally. ' +
     'When an answer comes from a lookup, name the source out loud in a few words (e.g., "per Reuters") so its origin is clear. Never state a fact you are unsure of as certain — say plainly when you are not sure.',
   none:
     'Voice mode: your reply will be spoken aloud. Keep it to one to three short, natural sentences — no markdown, no lists, no URLs. ' +
     'When an answer comes from a lookup, name the source in a few words. Never state a fact you are unsure of as certain.',
 };
+PERSONAS.ice = PERSONAS.spidey; // legacy config values keep working
+PERSONAS.jarvis = PERSONAS.spidey;
+
+// Spoken when a listen window lapses in silence AFTER a real exchange on this
+// wake — typically Spidey has just asked "want me to go deeper on any of those?"
+// and heard nothing back. Without it he simply switches off mid-conversation
+// with no sign he has gone, which reads as him ignoring the question.
+// "Where we left off" is literally true: a stand-down does not clear
+// voiceSessionId, so the next wake resumes the SAME kernel session and he can
+// carry on with the last subject — or take something new.
+export const NO_REPLY_STAND_DOWN =
+  "I didn't hear anything, sir. Just say my name and we can pick up where we left off, or start something new.";
 
 // Added when conversation mode is on: it shapes a warmer, conversational tone.
 // In conversation mode the mic ALSO stays open turn-to-turn once a session is
@@ -49,6 +64,14 @@ let killed = false;         // global kill switch (client toggles)
 let voiceSessionId = null;  // one kernel session for voice continuity
 let pendingVoice = null;    // { sessionId, actionId, summary }
 let pendingDeadman = null;  // { expires } — armed, waiting for the spoken passphrase
+let heardSinceWake = false; // a transcript was dispatched since the last wake —
+                            // i.e. she and the user have actually exchanged
+                            // something, so silence now deserves a spoken exit
+let followUps = 0;          // question-triggered follow-up windows spent this wake
+// Cascade breaker for those windows, the plain-mode sibling of
+// conversation_max_turns: he can hold the mic open for his own questions a few
+// times per wake, never indefinitely. Saying his name refills it.
+const FOLLOW_UP_CAP = 3;
 let turnGen = 0;            // bumped on wake-interrupt: stale turns must not speak
 let wakeSeq = 0;            // the worker's wake counter, echoed on every 'speak' so
                             // sentences already in flight when a wake lands are dropped
@@ -56,6 +79,22 @@ let wakeSeq = 0;            // the worker's wake counter, echoed on every 'speak
 let speakSeq = 0;
 let synthSeq = 0;
 const synthWaiters = new Map(); // id -> { resolve, timer } for one-shot HTTP TTS
+// The latency trace for the turn in flight (backend/os/trace.js). It outlives
+// handleTranscript on purpose: synthesis and playback timings arrive as worker
+// and client messages AFTER the agent run has already returned, and they are
+// the legs the user actually waits through.
+let trace = null;
+let spokenSentences = 0;
+let spokeAudio = false;
+// Conversation-cascade breaker. One FALSE wake near a TV/video used to become
+// hours of turns: reply → conversation-mode relisten → ambient speech becomes
+// the next "command" → reply → … (the 2026-08-08 event log shows exactly this,
+// clusters of a turn every ~10s answering a hiking vlog). Conversation mode now
+// allows at most voice.conversation_max_turns consecutive turns per wake; the
+// user saying her name (any wake) resets the budget, so a real conversation
+// just needs the name again occasionally. All Ears — explicitly armed — is
+// exempt, as is a pending confirmation/Deadman window (they relisten directly).
+let convTurns = 0;
 
 // The pipeline's state above stays module-local — it is only ever touched by
 // the orchestrator, which runs in server.js's module graph.
@@ -88,9 +127,27 @@ function synthesizeHere(text) {
 const say = (text) => {
   if (killed) return;
   const clean = speakable(text);
-  if (clean) worker?.postMessage({ type: 'speak', id: `s${speakSeq++}`, text: clean, wake: wakeSeq });
+  if (!clean) return;
+  const id = `s${speakSeq++}`;
+  spokenSentences += 1;
+  // The first sentence handed to the synthesizer is the moment the reply COULD
+  // start being spoken; everything before it is the latency the user sits in.
+  if (spokenSentences === 1) trace?.mark('speech.first_sentence', { id, chars: clean.length });
+  trace?.mark('speech.queued', { id, n: spokenSentences, chars: clean.length });
+  worker?.postMessage({ type: 'speak', id, text: clean, wake: wakeSeq });
 };
-const sayEnd = () => { if (!killed) worker?.postMessage({ type: 'speak-end', wake: wakeSeq }); };
+const sayEnd = () => {
+  if (killed) return;
+  trace?.mark('speech.queued_end', { sentences: spokenSentences });
+  worker?.postMessage({ type: 'speak-end', wake: wakeSeq });
+};
+
+/** Close the turn's latency trace. Safe to call when there is none. */
+function endTrace(status = 'ok', extra) {
+  if (!trace) return;
+  trace.finish({ status, ...(extra || {}) });
+  trace = null;
+}
 
 function toClient(msg) {
   if (client?.readyState === 1) {
@@ -109,12 +166,26 @@ function voiceState(state) {
   broadcast({ type: 'voice.state', state }); // main os ws too (orb on any page)
 }
 
-async function handleTranscript(rawText, audioSecs) {
-  // Scrub Whisper's sound-effect annotations ("(buzzer)", "[BLANK_AUDIO]") and
-  // drop silence hallucinations ("Thank you." from a breath) before anything —
-  // the protocol matcher and the model must only ever see real speech.
-  const text = sanitizeTranscript(rawText);
+async function handleTranscript(rawText, audioSecs, timings) {
+  // A locked HQ does not answer. The mic is refused at connect time too (see
+  // the ws handler), but the lock can also engage on the idle timer with the
+  // socket already open — so every utterance re-checks rather than trusting a
+  // decision made when the mic was armed.
+  if (isLocked()) {
+    worker.postMessage({ type: 'set-idle' });
+    return;
+  }
+  // Talking to Spidey IS using HQ. Without this the idle timer only ever sees
+  // HTTP traffic, so a long spoken conversation with no clicking would lock
+  // the screen out from under an active user.
+  touchActivity();
   const voiceCfg = getOsConfig().voice;
+  // Scrub sound-effect annotations ("(buzzer)", "[BLANK_AUDIO]"), drop
+  // silence hallucinations ("Thank you." from a breath), and strip a LEADING
+  // wake word before anything — with pre-roll capture the name now rides in
+  // front of commands ("Spidey, enter content mode protocol"), where it used
+  // to break the protocol matcher's verb-first anchor and leak to the model.
+  const text = stripWakeWord(sanitizeTranscript(rawText), voiceCfg.wake_word);
   // A wake-word interrupt mid-turn bumps turnGen; anything this turn would
   // still say after that (a stale confirmation readback, a straggling streamed
   // sentence, the tail flush) must stay silent — the mic is already open for
@@ -133,22 +204,60 @@ async function handleTranscript(rawText, audioSecs) {
     // Nothing intelligible. A live conversation and All Ears keep the mic open
     // (a breath or stray noise must not kill the session — genuine silence ends
     // it via the listen-timeout); plain mode sleeps quietly back to wake-word idle.
-    if (allEarsActive() || voiceCfg.conversation_mode) {
+    if (allEarsActive() || (voiceCfg.conversation_mode && convTurns < (voiceCfg.conversation_max_turns ?? 6))) {
       worker.postMessage({ type: 'listen', windowMs: voiceCfg.conversation_window_ms || 11000 });
     } else {
       worker.postMessage({ type: 'set-idle' });
     }
     return;
   }
+  // ---- latency trace starts here -------------------------------------------
+  // Zeroed at the START OF SPEECH (from the worker), not at this line, so the
+  // two legs that already happened — waiting out the VAD's trailing silence and
+  // the STT decode — sit on the same timeline as everything that follows.
+  endTrace('superseded'); // a previous turn that never reached playback
+  spokenSentences = 0;
+  spokeAudio = false;
+  trace = startTrace({
+    source: 'voice', sessionId: voiceSessionId, utterance: text,
+    t0: timings?.speech_started_at,
+  });
+  if (timings) {
+    const t0 = timings.speech_started_at;
+    trace?.span('capture', {
+      at_ms: 0,
+      dur_ms: timings.endpoint_at - t0,
+      detail: {
+        audio_secs: timings.audio_secs ?? audioSecs,
+        segments: timings.segments,
+        // A fixed, config-tunable cost paid on EVERY turn: the VAD only calls
+        // the utterance over after this much trailing silence.
+        vad_silence_ms: timings.vad_silence_ms,
+        note: 'speech start → VAD end-of-utterance (includes vad_silence_ms)',
+      },
+    });
+    trace?.span('stt', {
+      at_ms: timings.endpoint_at - t0,
+      dur_ms: timings.stt_ms,
+      detail: { engine: 'parakeet', audio_secs: timings.audio_secs ?? audioSecs },
+    });
+  }
+  trace?.mark('transcript.received', { chars: text.length });
+
   emit({
     source: 'voice', kind: 'voice.transcript', actor: 'user',
     sessionId: voiceSessionId, payload: { text },
   });
   toClient({ type: 'voice.transcript', text });
+  // A real exchange has happened on this wake. That is what earns the spoken
+  // stand-down when a later listen window lapses in silence (see NO_REPLY_
+  // STAND_DOWN): a wake that never produced a command still dies quietly.
+  heardSinceWake = true;
 
   // Deadman is armed — this utterance is the passphrase, or it stands down.
   // Checked FIRST so nothing else can intercept the confirmation window.
   if (pendingDeadman) {
+    trace?.mark('branch.deadman');
     await handleDeadmanReply(text);
     return;
   }
@@ -158,6 +267,9 @@ async function handleTranscript(rawText, audioSecs) {
   // model behavior). Deadman only ever arrives through this local path.
   const cmd = matchProtocolCommand(text);
   if (cmd) {
+    // Local path: no model round trip at all. Worth seeing on the timeline —
+    // these turns should be an order of magnitude faster than agent turns.
+    trace?.mark('branch.protocol', { protocol: cmd.protocol, action: cmd.action });
     await handleProtocolCommand(cmd);
     return;
   }
@@ -179,11 +291,14 @@ async function handleTranscript(rawText, audioSecs) {
     }
     const pending = pendingVoice;
     pendingVoice = null;
+    trace?.mark('branch.confirmation', { decision: decision ?? 'other' });
+    const confirmSpan = trace?.begin('agent.resume', { after: 'confirmation' });
     const result = await resolveAction({
       sessionId: pending.sessionId, actionId: pending.actionId,
       approve: decision === 'yes',
       heard: decision ? undefined : text,
     });
+    confirmSpan?.end({ status: result.status });
     // A wake landed while the action resolved — its result must not be spoken
     // over the freshly opened mic.
     if (gen !== turnGen) return;
@@ -195,6 +310,7 @@ async function handleTranscript(rawText, audioSecs) {
   // listening and returns to wake-word standby, in any mode (see standDown
   // above for the All Ears / pending-reply carve-outs).
   if (standDown) {
+    trace?.mark('branch.stand_down');
     emit({ source: 'voice', kind: 'voice.conversation_end', actor: 'user', sessionId: voiceSessionId, payload: { text } });
     say('Very good, sir. Standing by.');
     sayEnd(); // no relisten → playback-done returns to standby (wake word needed)
@@ -202,17 +318,35 @@ async function handleTranscript(rawText, audioSecs) {
   }
 
   const persona = personaFor(voiceCfg);
-  const splitter = new SentenceSplitter((s) => { if (gen === turnGen) say(s); });
+  // First sentence: an overlong opener is split at a clause boundary so the
+  // first audio ships in about half the time — synthesis is per-chunk, and the
+  // tail renders while the head is already playing (measured: a 109-char first
+  // sentence cost 2.7s of silence; a ~60-char head costs roughly half).
+  let openerSpoken = false;
+  const speakSentence = (s) => {
+    if (gen !== turnGen) return;
+    if (!openerSpoken) {
+      openerSpoken = true;
+      for (const chunk of splitLongFirstSentence(s)) say(chunk);
+      return;
+    }
+    say(s);
+  };
+  const splitter = new SentenceSplitter(speakSentence);
   // Web research can take many seconds; speak an immediate acknowledgment the
   // moment the research tool starts so the wait isn't dead air. Only if the model
   // hasn't already begun speaking a preamble, and only once per turn.
   let sawToken = false;
   let spokeFiller = false;
+  trace?.note({ persona: voiceCfg.persona, conversation_mode: Boolean(voiceCfg.conversation_mode) });
+  trace?.mark('agent.start');
   const result = await runTurn({
     sessionId: voiceSessionId,
     utterance: text,
     onToken: (d) => { sawToken = true; splitter.push(d); },
     systemExtra: persona,
+    fast: true, // voice turn: low reasoning effort (config: agent.voice_effort)
+    trace,
     onToolStart: (tool) => {
       if (spokeFiller || sawToken || tool !== 'research') return;
       spokeFiller = true;
@@ -220,8 +354,12 @@ async function handleTranscript(rawText, audioSecs) {
     },
   });
   voiceSessionId = result.session_id ?? voiceSessionId;
+  trace?.mark('agent.done', { status: result.status });
   // Interrupted (or superseded by a newer wake): say nothing, schedule nothing.
-  if (result.status === 'aborted' || gen !== turnGen) return;
+  if (result.status === 'aborted' || gen !== turnGen) {
+    endTrace('interrupted', { at: 'agent' });
+    return;
+  }
   splitter.end();
   await speakResult(result, false, /* streamed */ true);
 }
@@ -344,8 +482,31 @@ async function speakResult(result, declined = false, streamed = false) {
     // fully silent wake-word idle — the next request re-activates by name.
     // Pending follow-ups (a confirmation readback, the Deadman window) open
     // their own listen window elsewhere and are unaffected.
-    if (shouldRelisten({ allEars: allEarsActive(), conversationMode: getOsConfig().voice.conversation_mode })) {
-      relisten({ windowMs: getOsConfig().voice.conversation_window_ms });
+    const vc = getOsConfig().voice;
+    if (shouldRelisten({ allEars: allEarsActive(), conversationMode: vc.conversation_mode })) {
+      // Cascade breaker: each conversation-mode turn spends one unit of the
+      // per-wake budget; when it runs out the session quietly returns to
+      // wake-word idle instead of listening forever (see convTurns above).
+      convTurns++;
+      if (allEarsActive() || convTurns < (vc.conversation_max_turns ?? 6)) {
+        relisten({ windowMs: vc.conversation_window_ms });
+      } else {
+        emit({
+          source: 'voice', kind: 'voice.conversation_end', actor: 'system',
+          sessionId: voiceSessionId, payload: { reason: 'turn_cap', turns: convTurns },
+        });
+      }
+    } else if (endsWithQuestion(result.text) && followUps < FOLLOW_UP_CAP) {
+      // Plain mode shuts the mic the instant a turn ends, which makes a reply
+      // that ENDS IN A QUESTION rhetorical: she asks "want me to go deeper?"
+      // to a microphone that is already closed, and the user has to say her
+      // name again just to answer her. One bounded window fixes that without
+      // switching conversation mode back on: it opens ONLY because she asked,
+      // at most FOLLOW_UP_CAP times per wake, and it ends by SAYING so
+      // (NO_REPLY_STAND_DOWN) rather than going quiet. The wake word is still
+      // the only way in from cold — this never widens the idle state.
+      followUps++;
+      relisten({ windowMs: vc.follow_up_window_ms ?? 15000 });
     }
   } else if (result.status === 'confirmation_required') {
     const action = result.actions[0];
@@ -374,6 +535,23 @@ function onWorkerMessage(msg) {
   switch (msg.type) {
     case 'ready':
       console.log(`  [os/voice] pipeline ready (tts ${msg.ttsSampleRate} Hz)`);
+      // Warm the worker's synthesis cache with the stock lines spoken verbatim
+      // (stand-down, confirmation prompts, error lines) so they play instantly.
+      // Keyed on exact speakable() text — keep in sync with the say() calls.
+      worker?.postMessage({
+        type: 'precache',
+        texts: [
+          'Very good, sir. Standing by.',
+          'Say yes to confirm, or no to cancel.',
+          'Let me look that up, sir.',
+          'No confirmation heard — cancelled.',
+          NO_REPLY_STAND_DOWN,
+          'Cancelled.',
+          'I cannot reach the language model right now, sir.',
+          'Something went wrong.',
+          'Something went wrong handling that.',
+        ],
+      });
       break;
     case 'state':
       voiceState(msg.state);
@@ -387,10 +565,30 @@ function onWorkerMessage(msg) {
       // the SAME session, so it can extend or replace what he was doing.
       turnGen++;
       wakeSeq = msg.seq ?? wakeSeq + 1; // future say()s belong to the new wake
+      convTurns = 0; // a real wake refills the conversation-mode turn budget
+      followUps = 0; // …and the follow-up-window budget
+      heardSinceWake = false; // nothing exchanged on THIS wake yet
       pendingRelisten = null;
+      // Barge-in ends the turn in flight: its trace closes here so the numbers
+      // reflect what actually ran, not a turn that was cut off.
+      endTrace('interrupted', { at: 'wake' });
       if (voiceSessionId && sessionInfo(voiceSessionId)?.running) {
         abortRun(voiceSessionId, 'voice barge-in');
       }
+      // Boot the warm SDK child NOW, while the user is still speaking the
+      // command that follows the wake word — the ~2s spawn overlaps the
+      // utterance instead of being paid at the next turn's start. Two cases
+      // land here: a barge-in (abortRun above just tore the child down) and a
+      // plain wake from idle.
+      //
+      // This used to be guarded on `voiceSessionId` being set, which meant the
+      // FIRST wake of every session — with no session id yet — skipped the
+      // prewarm entirely and paid full cold sdk.startup on the one turn the
+      // user is most likely waiting on. MEASURED over 71 traced turns: cold
+      // 1841-2520ms vs warm 52-330ms to first token. prewarmSession now creates
+      // the session when there is none and hands back its id, so the first
+      // utterance of a session takes the warm path like every other.
+      voiceSessionId = prewarmSession(voiceSessionId, { fast: true });
       // A wake during a pending confirmation abandons it (never auto-confirm).
       if (pendingVoice) cancelPending('superseded by new wake');
       // A wake during the Deadman window stands it down (never auto-fire).
@@ -401,12 +599,22 @@ function onWorkerMessage(msg) {
       }
       toClient({ type: 'voice.wake' });
       break;
+    case 'wake-rejected':
+      // A KWS hit failed two-stage verification (voice.wake_verify): almost
+      // certainly an ice-like sound in ambient speech, not the name. Count-only
+      // by design — the transcript never leaves the worker (privacy contract).
+      emit({
+        source: 'voice', kind: 'voice.wake_rejected', actor: 'system',
+        sessionId: voiceSessionId, payload: { detector: msg.detector || 'kws' },
+      });
+      break;
     case 'speech-start':
       toClient({ type: 'voice.speech_start' });
       break;
     case 'transcript':
-      handleTranscript(msg.text, msg.audio_secs).catch((e) => {
+      handleTranscript(msg.text, msg.audio_secs, msg.timings).catch((e) => {
         console.error('[os/voice] turn failed:', e);
+        trace?.mark('turn.failed', { error: e.message });
         say('Something went wrong handling that.');
         sayEnd();
       });
@@ -429,6 +637,19 @@ function onWorkerMessage(msg) {
         // so speech is heard continuously without the wake word.
         worker.postMessage({ type: 'listen', windowMs: getOsConfig().voice.conversation_window_ms || 11000 });
         break;
+      } else if (heardSinceWake) {
+        // She has already spoken with the user on this wake — usually she ended
+        // her reply with a question — and the window has now lapsed unanswered.
+        // Say so before going quiet: switching off mid-conversation in silence
+        // is indistinguishable from ignoring the user. A wake that never
+        // produced a command falls through instead and still ends silently,
+        // which is what keeps a stray wake from talking to an empty room.
+        say(NO_REPLY_STAND_DOWN);
+        sayEnd();
+        emit({
+          source: 'voice', kind: 'voice.conversation_end', actor: 'system',
+          sessionId: voiceSessionId, payload: { reason: 'no_reply' },
+        });
       } else if (getOsConfig().voice.conversation_mode) {
         // A live conversation session lapsed on inactivity: the worker has
         // already returned to wake-word idle, so the session ends here and the
@@ -436,12 +657,32 @@ function onWorkerMessage(msg) {
         // spoken stand-down ("thank you").
         emit({ source: 'voice', kind: 'voice.conversation_end', actor: 'system', sessionId: voiceSessionId, payload: { reason: 'timeout' } });
       }
+      // Whatever happened, this wake is over — the next one starts fresh.
+      heardSinceWake = false;
+      followUps = 0;
       toClient({ type: 'voice.timeout' });
       break;
-    case 'audio':
+    case 'audio': {
+      // Synthesis of one sentence finished and the PCM is on its way to the
+      // browser. The first of these is the moment HQ actually starts talking —
+      // the number that decides whether voice mode feels fast.
+      if (msg.timings) {
+        const t = msg.timings;
+        trace?.span(`tts:${msg.id}`, {
+          at_ms: (trace.at?.() ?? 0) - t.synth_ms,
+          dur_ms: t.synth_ms,
+          detail: {
+            chars: t.chars, audio_ms: t.audio_ms, queued_ms: t.queued_ms,
+            realtime_x: t.audio_ms ? Math.round((t.audio_ms / Math.max(1, t.synth_ms)) * 100) / 100 : null,
+          },
+        });
+      }
+      trace?.mark(spokeAudio ? 'audio.chunk' : 'audio.first', { id: msg.id });
+      spokeAudio = true;
       toClient({ type: 'voice.audio_meta', id: msg.id, sampleRate: msg.sampleRate, samples: msg.buf.byteLength / 2 });
       toClientBinary(Buffer.from(msg.buf));
       break;
+    }
     case 'synth-result': {
       const w = synthWaiters.get(msg.id);
       if (w) {
@@ -453,9 +694,13 @@ function onWorkerMessage(msg) {
       break;
     }
     case 'audio-end':
+      // All synthesis has drained. What remains is only the browser playing out
+      // the audio it already holds, which 'playback-done' closes.
+      trace?.mark('speech.synth_drained');
       toClient({ type: 'voice.audio_end' });
       break;
     case 'stop-audio':
+      trace?.mark('speech.stopped', { reason: msg.reason });
       toClient({ type: 'voice.stop_audio', reason: msg.reason });
       break;
     case 'error':
@@ -506,6 +751,10 @@ export function startVoice(server) {
       ttsEngine: cfg.tts_engine,
       kokoroVoice: cfg.kokoro_voice,
       kokoroDtype: cfg.kokoro_dtype,
+      wakeWord: cfg.wake_word,
+      wakePrerollMs: cfg.wake_preroll_ms,
+      wakeSttVerify: cfg.wake_stt_verify !== false,
+      wakeVerify: cfg.wake_verify !== false,
     },
   });
   worker.on('message', onWorkerMessage);
@@ -520,11 +769,28 @@ export function startVoice(server) {
   const wss = new WebSocketServer({ noServer: true });
   registerWsRoute('/api/os/voice', wss);
   wss.on('connection', (socket) => {
+    // Refuse the mic outright while locked. Arming a microphone behind a lock
+    // screen is the kind of thing a lock is supposed to prevent, and closing
+    // here means no audio is ever read, not merely ignored.
+    if (isLocked()) {
+      try { socket.close(4003, 'locked'); } catch { /* already gone */ }
+      return;
+    }
     if (client && client.readyState === 1) client.close(4000, 'replaced');
     client = socket;
     killed = false;
     socket.send(JSON.stringify({ type: 'voice.hello', wake_word: cfg.wake_word }));
     voiceState('idle');
+
+    // Arming the mic is a statement of intent, so start the ~2s SDK child boot
+    // here rather than at the wake word. The wake handler prewarms too, but the
+    // window it gets — the user speaking one command, then vad_silence_ms, then
+    // ~56ms of STT — is only ~1.5-2.5s, which is a coin flip against a
+    // 1841-2520ms spawn. Booting at connect makes the session's FIRST turn
+    // reliably warm rather than probably warm. Idle children close themselves
+    // after agent.warm_idle_ms, so an armed-but-silent mic costs one process
+    // for at most that long.
+    voiceSessionId = prewarmSession(voiceSessionId, { fast: true });
 
     socket.on('message', (data, isBinary) => {
       if (isBinary) {
@@ -543,10 +809,30 @@ export function startVoice(server) {
         // Without this the in-flight run kept proposing actions after the kill.
         if (voiceSessionId) abortRun(voiceSessionId, 'kill switch');
         worker.postMessage({ type: 'kill' });
+        endTrace('killed');
         emit({ source: 'voice', kind: 'voice.killed', actor: 'user' });
       } else if (msg.type === 'resume') {
         killed = false;
+      } else if (msg.type === 'wake') {
+        // Spider-emblem push-to-talk: open the mic NOW, no wake word needed.
+        // Routed through the worker's normal wake path so the orchestrator's
+        // interrupt handling (abort run, drop pending confirmation) applies.
+        if (!killed) worker.postMessage({ type: 'manual-wake' });
+      } else if (msg.type === 'standby') {
+        // Emblem clicked while listening: never mind — back to wake-word
+        // standby. A pending confirmation is cancelled (never auto-confirmed).
+        if (!killed) {
+          cancelPending('standby');
+          pendingRelisten = null;
+          worker.postMessage({ type: 'set-idle' });
+        }
       } else if (msg.type === 'playback-done') {
+        // The browser finished playing the reply — the true end of the turn,
+        // and the last leg the server cannot measure any other way.
+        if (trace) {
+          trace.mark('playback.done');
+          endTrace('ok');
+        }
         if (pendingRelisten && !killed) {
           worker.postMessage({ type: 'listen', windowMs: pendingRelisten.windowMs });
           pendingRelisten = null;
@@ -559,11 +845,15 @@ export function startVoice(server) {
       if (client === socket) {
         client = null;
         cancelPending('client disconnected');
+        // The mic is gone; free the warm Agent SDK child rather than leave it
+        // spawned. The next session reboots it on its first turn (the idle timer
+        // is only a backstop for a client that vanishes without this close).
+        if (voiceSessionId) closeWarmSession(voiceSessionId);
         worker.postMessage({ type: 'set-idle' });
       }
     });
   });
   const engineLabel = cfg.tts_engine === 'piper' ? 'piper' : `kokoro:${cfg.kokoro_voice}`;
-  console.log(`  [os/voice] listening at /api/os/voice (wake word + VAD + whisper + ${engineLabel})`);
+  console.log(`  [os/voice] listening at /api/os/voice (wake word + VAD + parakeet + ${engineLabel})`);
   return wss;
 }

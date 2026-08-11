@@ -52,14 +52,12 @@ const CAMS: CuratedCam[] = [
   // ── Midtown / observation decks ──
   { id: 'summit-vanderbilt', videoId: '2_PDaUJbfuI', name: 'SUMMIT One Vanderbilt — Midtown from above', lat: 40.7527, lng: -73.9785, operator: 'EarthCam' },
   { id: 'ues', videoId: 'R2jNOtYEwdI', name: 'Upper East Side — Manhattan', lat: 40.7736, lng: -73.9566, operator: 'NY Live Webcam' },
-  { id: 'east-river-ferry', videoId: '9CNS-Ts_IzE', name: 'East River Ferry — East 34th St, Midtown', lat: 40.7434, lng: -73.9718, operator: 'NYC Webcam' },
 
   // ── Lower Manhattan / harbor ──
   { id: 'wtc', videoId: '5C9oM7C2Q9k', name: 'World Trade Center — Lower Manhattan', lat: 40.7127, lng: -74.0134, operator: 'EarthCam' },
   { id: 'above-the-sky', videoId: 'KuzVYn1Ucbg', name: 'Lower Manhattan — rooftop panorama', lat: 40.7098, lng: -74.0089, operator: 'SurveillanceMap' },
   { id: 'brooklyn-bridge', videoId: '1kvGNR_A3DY', name: 'Brooklyn Bridge, Lower Manhattan & New York Harbor', lat: 40.7061, lng: -73.9969, operator: 'NYC Live' },
   { id: 'harbor-streamtime', videoId: 'l7b5RFAkKhY', name: 'New York Harbor — Brooklyn waterfront', lat: 40.6912, lng: -74.0201, operator: 'StreamTime LIVE' },
-  { id: 'harbor-4k', videoId: 'obqnslJKrxc', name: 'New York Harbor, Brooklyn & Manhattan skyline (4K)', lat: 40.6985, lng: -74.0248, operator: 'NYC Live Cam' },
   { id: 'statue-liberty', videoId: 'YHRYOL03ydw', name: 'Statue of Liberty — CrownCam', lat: 40.6892, lng: -74.0445, operator: 'EarthCam' },
   { id: 'little-italy', videoId: 'ATi3zih-tu8', name: 'Mulberry Street — Little Italy', lat: 40.7191, lng: -73.9973, operator: 'EarthCam' },
 
@@ -67,10 +65,6 @@ const CAMS: CuratedCam[] = [
   { id: 'queens-skyline', videoId: 'nSVCEdMJ8kg', name: 'Queens — Manhattan skyline view', lat: 40.7498, lng: -73.9402, operator: 'NYC Webcam' },
   { id: 'coney-island', videoId: 'H67j7H-7QD0', name: 'Coney Island — boardwalk & beach', lat: 40.5755, lng: -73.9707, operator: 'EarthCam' },
   { id: 'lga', videoId: 'OUBslrCqREs', name: 'LaGuardia Airport — airfield (24/7)', lat: 40.7769, lng: -73.8740, operator: 'StreamTime LIVE' },
-
-  // ── Hudson crossings — the corridor north out of the city ──
-  { id: 'gwb-nyc', videoId: 'oYaMu6dHjkM', name: 'George Washington Bridge — NYC side', lat: 40.8517, lng: -73.9527, operator: 'GWB Live' },
-  { id: 'gwb-hudson', videoId: '6eMnvWGsnmo', name: 'George Washington Bridge, Hudson River & West Side Highway', lat: 40.8490, lng: -73.9470, operator: 'Edgewater Live' },
 
   // ── NJ side, looking at the NYC skyline ──
   { id: 'sandy-hook', videoId: 'xIxvTSVeHGk', name: 'Sandy Hook Bay — NYC skyline (Highlands, NJ)', lat: 40.3970, lng: -73.9860, operator: 'Highlands Harbor Cam' },

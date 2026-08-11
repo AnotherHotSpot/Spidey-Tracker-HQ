@@ -1,16 +1,11 @@
 # dependencies
 node_modules/
 
-# portable Node + launcher dropped by install.sh / install.ps1
-.node/
-.launcher/
-
 # Next.js build output + caches
 .next/
 next-env.d.ts
-*.tsbuildinfo
 
-# local data — NEVER commit
+# local data — NEVER commit (root-anchored: app/api/data is source, not data)
 *.db
 *.db-shm
 *.db-wal
@@ -32,6 +27,13 @@ electron/icon.ico
 .DS_Store
 Thumbs.db
 
+# build info + scratch/debug artifacts (never ship these)
+tsconfig.tsbuildinfo
+tmp_*.mjs
+/*.html
+/*.png
+scripts/*.png
+
 # HQ/OS per-machine config (example is the tracked reference)
 config/os.toml
 
@@ -42,3 +44,7 @@ frontend/public/models/*.glb
 frontend/public/models/*.gltf
 frontend/public/models/*.usdz
 frontend/public/models/*.bin
+# Face-lock model assets: MediaPipe WASM + face_landmarker.task (~38 MB),
+# staged by `npm run os:face-model`. Fetched at setup like the voice models,
+# never committed.
+frontend/public/models/face/

@@ -28,8 +28,11 @@ interface OsirisMapProps {
   mapStyle?: string;
   sweepData?: any;
   scanTargets?: any[];
+  /** HQ addition — your own address book as a map layer. Purely local data. */
+  contacts?: Array<{ id: number; name: string; location?: string | null; notes?: string | null; lat: number; lng: number; color: string; group?: string | null }>;
   demoMode?: boolean;
-  theme?: 'core' | 'ghost';
+  /** 'spidey' (HQ default) shares the standard marker palette; only 'ghost' recolors. */
+  theme?: 'spidey' | 'core' | 'ghost';
   drawnPolygons?: Array<{ id: string; name: string; geojson: GeoJSON.Feature<GeoJSON.Polygon>; color: string }>;
   arcgisLayers?: Array<{ id: string; title: string; geojson: any; color?: string; opacity?: number }>;
   drawingMode?: boolean;
@@ -59,7 +62,7 @@ function computeSolarTerminator(): [number, number][] {
 
 const EMPTY_FC = { type: 'FeatureCollection' as const, features: [] };
 
-function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightClick, onViewStateChange, flyToLocation, projection = 'globe', mapStyle = 'dark', sweepData, scanTargets = [], demoMode = false, theme = 'core', drawnPolygons = [], arcgisLayers = [], drawingMode = false, onDrawComplete, onMapCenter }: OsirisMapProps) {
+function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightClick, onViewStateChange, flyToLocation, projection = 'globe', mapStyle = 'dark', sweepData, scanTargets = [], contacts = [], demoMode = false, theme = 'core', drawnPolygons = [], arcgisLayers = [], drawingMode = false, onDrawComplete, onMapCenter }: OsirisMapProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const popupRef = useRef<maplibregl.Popup | null>(null);
@@ -159,22 +162,10 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
     // Select basemap style
     const styleUrl = 'https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json';
 
-    // Open on the user's saved HOME (the SET button in ViewPresets writes it)
-    // or, absent one, the whole-globe view. Upstream hardcoded its own home
-    // region here (Bulgaria, [25.48, 42.70] @ 6.5) — this distribution must
-    // not assume where anyone lives.
-    let initialView = { center: [20, 20] as [number, number], zoom: 2.5 };
-    try {
-      const saved = JSON.parse(window.localStorage.getItem('osiris.home') || 'null');
-      if (Number.isFinite(saved?.lat) && Number.isFinite(saved?.lng) && Number.isFinite(saved?.zoom)) {
-        initialView = { center: [saved.lng, saved.lat], zoom: saved.zoom };
-      }
-    } catch { /* default stands */ }
-
     const map = new maplibregl.Map({
       container: containerRef.current,
       style: styleUrl,
-      center: initialView.center, zoom: initialView.zoom, minZoom: 1.5, maxZoom: 18,
+      center: [25.48, 42.70], zoom: 6.5, minZoom: 1.5, maxZoom: 18,
       attributionControl: false,
       maxPitch: 85,
       transformRequest: (url: string) => {
@@ -223,7 +214,7 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
       createDot(map, 'dot-fire', isGhost ? phantomPurple : '#E65100', 10);
       createDot(map, 'dot-cctv', cameraColor, 10);
 
-      const sources = ['flights','military','jets','private-fl','satellites','earthquakes','gdelt','gps-jamming','day-night','cctv','fires','weather','infrastructure','maritime','maritime-choke','maritime-ships','live-news','sigint-news','conflict-zones', 'war-alerts-targets', 'war-alerts-lines', 'balloons', 'radiation', 'ip-sweep-devices', 'ip-sweep-pulse', 'ip-sweep-connections', 'scan-targets', 'sdk-entities', 'sdk-links', 'malware-nodes', 'network-mesh', 'cyber-arcs', 'cyber-heads', 'cyber-impacts', 'gdelt-events', 'cf-outages', 'cf-attacks'];
+      const sources = ['flights','military','jets','private-fl','satellites','earthquakes','gdelt','gps-jamming','day-night','cctv','fires','weather','infrastructure','maritime','maritime-choke','maritime-ships','live-news','sigint-news','conflict-zones', 'war-alerts-targets', 'war-alerts-lines', 'balloons', 'radiation', 'ip-sweep-devices', 'ip-sweep-pulse', 'ip-sweep-connections', 'scan-targets', 'sdk-entities', 'sdk-links', 'malware-nodes', 'network-mesh', 'cyber-arcs', 'cyber-heads', 'cyber-impacts', 'gdelt-events', 'cf-outages', 'cf-attacks', 'contacts'];
       sources.forEach(s => map.addSource(s, { type: 'geojson', data: EMPTY_FC }));
 
       // Warning icon generator (parameterized — eliminates 3x copy-paste)
@@ -575,6 +566,24 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
         'text-field': ['get', 'id'], 'text-size': 11, 'text-font': ['Open Sans Bold'],
         'text-offset': [0, 2], 'text-max-width': 14, 'text-allow-overlap': false,
       }, paint: { 'text-color': '#D32F2F', 'text-halo-color': '#000', 'text-halo-width': 1.5, 'text-opacity': 0.9 }});
+
+      // ══ CONTACTS — your people, coloured by their group (HQ addition) ══
+      // Names stay visible at any zoom ('text-allow-overlap') because there are
+      // a dozen of them, not ten thousand: on a globe zoomed out to the whole
+      // east coast, collision-hiding would blank the layer you opened it for.
+      map.addLayer({ id: 'contacts-glow', type: 'circle', source: 'contacts', paint: {
+        'circle-radius': ['interpolate',['linear'],['zoom'], 1,10, 5,20, 10,32],
+        'circle-color': ['get', 'color'], 'circle-opacity': 0.18, 'circle-blur': 1,
+      }});
+      map.addLayer({ id: 'contacts-dots', type: 'circle', source: 'contacts', paint: {
+        'circle-radius': ['interpolate',['linear'],['zoom'], 1,5, 5,8, 10,11],
+        'circle-color': ['get', 'color'], 'circle-opacity': 0.95,
+        'circle-stroke-width': 2, 'circle-stroke-color': '#0b0d16', 'circle-stroke-opacity': 0.9,
+      }});
+      map.addLayer({ id: 'contacts-label', type: 'symbol', source: 'contacts', layout: {
+        'text-field': ['get', 'name'], 'text-size': 11, 'text-font': ['Open Sans Bold'],
+        'text-offset': [0, 1.5], 'text-max-width': 14, 'text-allow-overlap': true,
+      }, paint: { 'text-color': ['get', 'color'], 'text-halo-color': '#000', 'text-halo-width': 1.5, 'text-opacity': 0.95 }});
 
       // Flight layers (WebGL symbol — GPU rendered, handles 50K+ smooth)
       const flightLayers = [
@@ -987,7 +996,7 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
             <div><span style="color:#5C5A54;">FROM</span><br/><span style="color:#E8E6E0;">${htmlEsc(p.fromName || 'Origin')}</span></div>
             <div><span style="color:#5C5A54;">TO</span><br/><span style="color:#E8E6E0;">${htmlEsc(p.toName || 'Destination')}</span></div>
             <div><span style="color:#5C5A54;">DOMAIN</span><br/><span style="color:${domainColor};">${p.domain}</span></div>
-            <div><span style="color:#5C5A54;">SOURCE</span><br/><a href="${urlSafe(srcUrl)}" target="_blank" style="color:${domainColor};text-decoration:underline;cursor:pointer;">${htmlEsc(p.source || 'OSIRIS')}</a></div>
+            <div><span style="color:#5C5A54;">SOURCE</span><br/><a href="${urlSafe(srcUrl)}" target="_blank" style="color:${domainColor};text-decoration:underline;cursor:pointer;">${htmlEsc(p.source || 'SPIDEY MAP')}</a></div>
           </div>
           <a href="${urlSafe(srcUrl)}" target="_blank" style="${linkStyle}color:${domainColor};border:1px solid ${domainColor}40;background:${domainColor}18;display:inline-block;margin-top:4px;">OPEN SOURCE ↗</a>
         </div>`);
@@ -1023,7 +1032,7 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
     });
 
     // ── Generic hover for clickables ──
-    ['conflict-icons','cctv-dots','eq-circles','sat-dots','fires-heat','gdelt-dots','weather-dots','infra-dots','maritime-dots','choke-dots','news-dots','sigint-news-dots','balloon-dots','rad-dots','ship-dots','sweep-device-dots','scan-targets-dots','sdk-sea','sdk-sea-glow','sdk-sea-atmo','sdk-air','sdk-air-glow','sdk-air-atmo','sdk-intel','sdk-intel-glow','sdk-intel-atmo','malware-dots','cyber-heads','gdelt-events-dots','cf-outage-dots','cf-attack-dots'].forEach(layer => {
+    ['conflict-icons','cctv-dots','eq-circles','sat-dots','fires-heat','gdelt-dots','weather-dots','infra-dots','maritime-dots','choke-dots','news-dots','sigint-news-dots','balloon-dots','rad-dots','ship-dots','sweep-device-dots','scan-targets-dots','contacts-dots','sdk-sea','sdk-sea-glow','sdk-sea-atmo','sdk-air','sdk-air-glow','sdk-air-atmo','sdk-intel','sdk-intel-glow','sdk-intel-atmo','malware-dots','cyber-heads','gdelt-events-dots','cf-outage-dots','cf-attack-dots'].forEach(layer => {
       map.on('mouseenter', layer, () => { map.getCanvas().style.cursor = 'pointer'; });
       map.on('mouseleave', layer, () => { map.getCanvas().style.cursor = ''; });
     });
@@ -1041,6 +1050,24 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
           <div><span style="color:#5C5A54;">COORDS</span><br/><span style="color:#E8E6E0;">${coords[1].toFixed(3)}°, ${coords[0].toFixed(3)}°</span></div>
         </div>
         <button onclick="window.openOsirisIntel({ type: 'ip', ip: '${idSafe(p.id)}' })" style="width:100%;margin-top:8px;padding:6px 12px;background:rgba(255,109,0,0.15);border:1px solid rgba(255,109,0,0.5);color:#FF6D00;font-family:'JetBrains Mono',monospace;font-size:10px;font-weight:bold;letter-spacing:0.1em;border-radius:4px;cursor:pointer;">[ IP INTEL DEEP DIVE ]</button>
+      </div>`);
+    });
+
+    // ── Contacts click (HQ) ──
+    // Everything interpolated here is user-authored, so htmlEsc is doing real
+    // work: a contact called `<img onerror=…>` would otherwise execute in the
+    // popup. The whole panel is local data, but "local" is not "trusted input".
+    map.on('click', 'contacts-dots', (e: any) => {
+      const p = e.features?.[0]?.properties;
+      if (!p) return;
+      const coords = e.features[0].geometry.coordinates.slice();
+      const color = /^#[0-9a-f]{3,8}$/i.test(String(p.color)) ? p.color : '#ff4655';
+      popup(coords, `<div style="${pStyle}border:1px solid ${color}80;max-width:260px;">
+        <div style="color:${color};font-size:12px;font-weight:700;margin-bottom:4px;">${htmlEsc(p.name)}</div>
+        <div style="font-size:9px;color:#5C5A54;margin-bottom:8px;letter-spacing:0.08em;">
+          ${htmlEsc([p.group, p.location].filter(Boolean).join(' · ')) || 'CONTACT'}
+        </div>
+        ${p.notes ? `<div style="font-size:10px;color:#E8E6E0;line-height:1.45;">${htmlEsc(p.notes)}</div>` : ''}
       </div>`);
     });
 
@@ -1876,6 +1903,19 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
     const src = map.getSource('scan-targets') as maplibregl.GeoJSONSource;
     if (src) src.setData({ type: 'FeatureCollection', features });
   }, [scanTargets, mapReady]);
+
+  // Contacts (HQ) — unpinned people are filtered out here rather than upstream
+  // so the panel can still list someone who has no coordinates yet.
+  useEffect(() => {
+    if (!mapReady) return;
+    setGeo('contacts', contacts
+      .filter((c) => Number.isFinite(c.lat) && Number.isFinite(c.lng))
+      .map((c) => ({
+        type: 'Feature' as const,
+        geometry: { type: 'Point' as const, coordinates: [c.lng, c.lat] },
+        properties: { id: c.id, name: c.name, location: c.location || '', notes: c.notes || '', color: c.color, group: c.group || '' },
+      })));
+  }, [contacts, mapReady, setGeo]);
 
   // Fly-to
   useEffect(() => {

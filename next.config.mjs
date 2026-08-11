@@ -33,6 +33,9 @@ const nextConfig = {
   // and unresolvable at build time, so the build dies with
   // "Module not found: Can't resolve <dynamic>". Left alone, the package's own
   // prebuilt ESM is used as-is and the worker resolves at runtime.
+  //
+  // react-map-gl is a dependency of the vendored tree but nothing imports it —
+  // OsirisMap.tsx drives maplibre directly.
 
   // The sidebar prints the running version (was `import pkg from package.json`
   // in the old Layout.jsx — which dragged package.json into the client bundle).

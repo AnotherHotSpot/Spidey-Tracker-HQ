@@ -14,13 +14,20 @@ import { db } from '../db.js';
 import { dateStr, timeStr, addDays, weekdayCode } from '../../lib/dates.js';
 import { syncEventOccurrence, deleteEventOccurrences, generateForClass, deleteClassOccurrences } from '../../lib/occurrences.js';
 import { recordTaskDone, recordActivity, removeActivity, refreshGoalStatuses } from '../../lib/activity.js';
-import { markAttendance } from '../../lib/attendance.js';
+import { markAttendance, attendanceRate } from '../../lib/attendance.js';
 import { summary as productivitySummary, goalView, streakDays } from '../../lib/productivity.js';
 import { dt } from '../../lib/scoring.js';
+import { listInternships, setApplied as setInternshipApplied } from '../../lib/internships.js';
 import { spawnNextOccurrence, deleteTask } from '../../lib/tasks.js';
 import { createGoal, updateGoal, logProgress } from '../../lib/goals.js';
 import { insertTx, checkBudgetAlert } from '../../lib/budget.js';
-import { getFullResume, resolveResume, resolveSection, addEntry, updateEntry, setContact } from '../../lib/resume.js';
+import { getNews, briefItems } from '../../lib/news.js';
+import {
+  getFullResume, resumeForAgent, listResumes, resolveResume, findItem, itemLabel,
+  addItem, updateItem, deleteItem, setContact, applyResumeOps,
+} from '../../lib/resume.js';
+import { TEMPLATE_IDS } from '../../../lib/resume/schema.js';
+import { rgba } from '../../../lib/resume/color.js';
 import { emit } from '../events.js';
 import { broadcast } from '../ws.js';
 import { getOsConfig } from '../config.js';
@@ -92,6 +99,53 @@ function resolveExact(table, { id, name }, nameCol = 'name') {
   };
 }
 
+// "today" / "yesterday" / "tomorrow" / 'YYYY-MM-DD' → a date string. Spoken
+// attendance is nearly always about today or yesterday, and the model should
+// not have to do calendar arithmetic to say so.
+export function normalizeAttendanceDate(input) {
+  if (input == null || input === '') return { date: dateStr() };
+  const s = String(input).trim().toLowerCase();
+  if (s === 'today') return { date: dateStr() };
+  if (s === 'yesterday') return { date: addDays(dateStr(), -1) };
+  if (s === 'tomorrow') return { date: addDays(dateStr(), 1) };
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return { date: s };
+  return { error: `Can't read “${input}” as a date. Use YYYY-MM-DD, or "today"/"yesterday".` };
+}
+
+// Find the meeting an attendance mark is about. An explicit occurrence_id wins
+// (that is the appointment path, and what query_schedule hands back); otherwise
+// it is a class name plus a date, which is how a person actually says it.
+// A class that doesn't meet on the named date is an ERROR listing the dates it
+// does meet — guessing the nearest one would silently record the wrong day.
+export function resolveOccurrence({ occurrence_id, class_name, date }) {
+  if (occurrence_id) {
+    const row = db.prepare('SELECT * FROM occurrences WHERE id = ?').get(occurrence_id);
+    return row ? { row } : { error: `No occurrence with id ${occurrence_id}.` };
+  }
+  if (!class_name) return { error: 'Say which class, or give an occurrence_id from query_schedule.' };
+
+  const cls = resolveRow('classes', { name: class_name });
+  if (cls.error) return { error: cls.error };
+
+  const d = normalizeAttendanceDate(date);
+  if (d.error) return { error: d.error };
+
+  const row = db.prepare(
+    `SELECT * FROM occurrences WHERE source_type = 'class' AND source_id = ? AND date = ?`
+  ).get(cls.row.id, d.date);
+  if (row) return { row };
+
+  const near = db.prepare(
+    `SELECT date FROM occurrences WHERE source_type = 'class' AND source_id = ?
+      ORDER BY ABS(JULIANDAY(date) - JULIANDAY(?)) LIMIT 3`
+  ).all(cls.row.id, d.date).map((r) => r.date).sort();
+  return {
+    error: near.length
+      ? `${cls.row.name.trim()} doesn't meet on ${d.date} (it meets ${cls.row.days || 'on no set days'}). Nearest meetings: ${near.join(', ')}.`
+      : `${cls.row.name.trim()} has no scheduled meetings — set its days and term dates first.`,
+  };
+}
+
 // Comma-separated string → trimmed, de-blanked array (the codebase convention
 // for list inputs the model fills, since the schema→zod bridge only carries
 // scalars). e.g. "tasks, habits" → ['tasks','habits'].
@@ -125,16 +179,21 @@ export const WINDOWS = (() => {
   add('Calendar', '/calendar', 'schedule', 'events calendar');
   add('Classes', '/classes', 'school', 'courses');
   add('Tasks', '/tasks', 'todo', 'to do', 'todos');
-  add('People', '/people', 'contacts', 'friends');
-  add('Map', '/map', 'places');
+  // v0.127.0 retired /people, /map, /habits and /review as routes. The SPOKEN
+  // names survive as aliases and resolve to whatever absorbed them — asking for
+  // "habits" has to land somewhere, and silently having no such window is a
+  // worse answer than opening the page that now holds them.
   add('Budget', '/budget', 'money', 'finances', 'spending', 'expenses');
-  add('Habits', '/habits');
-  add('Goals', '/goals');
-  add('Insights', '/insights', 'productivity', 'stats');
-  add('Weekly Review', '/review', 'review');
+  add('Progress', '/goals', 'goals', 'habits', 'habit', 'targets');
+  add('Insights', '/insights', 'productivity', 'stats', 'weekly review', 'review');
+  // Both land on /osiris; the label is what gets spoken back, so "open my
+  // contacts" and "open the map" each hear their own word repeated.
+  add('Contacts', '/osiris', 'people', 'friends', 'address book');
+  add('Spidey Map', '/osiris', 'osiris', 'map', 'places', 'world map');
   add('Resume', '/resume', 'résumé', 'cv');
+  add('Internships', '/internships', 'jobs', 'applications');
   add('Jarvis', '/jarvis', 'face', 'full screen', 'fullscreen', 'you');
-  add('Jarvis Settings', '/os/fetchers', 'fetchers', 'your settings', 'agent settings');
+  add('Spidey Settings', '/os/fetchers', 'fetchers', 'your settings', 'agent settings', 'jarvis settings', 'ice settings');
   add('Settings', '/settings', 'preferences', 'config');
   add('Scanner', '/scanner');
   add('Music', '/music', 'player');
@@ -722,6 +781,42 @@ export const TOOLS = [
     },
   },
 
+  {
+    name: 'world_news',
+    access: 'read',
+    description:
+      'World-news headlines — the SAME feed the Today dashboard shows (BBC, Guardian, NPR, Al Jazeera), read from ' +
+      'HQ\'s local cache, so it returns instantly. Use it for "what is going on in the world", "any news", "catch me up": ' +
+      'prefer it over research for a general news check. It returns headlines and a one-line gist each, for a quick ' +
+      'overview — use research instead when the user wants depth on one specific story.',
+    input_schema: strict({
+      topic: {
+        type: 'string',
+        description: 'Optional keyword filter (e.g. "ukraine", "markets"). Omit for the general rundown.',
+      },
+      limit: { type: 'integer', description: 'How many headlines to return (default 12, max 24).' },
+    }),
+    async run({ topic, limit }) {
+      // Past ~45 min the headlines are old enough that the user would notice,
+      // so wait (briefly) for a refresh rather than reading them as current.
+      // Under that, this is a pure cache hit — no network on the answer path.
+      const { items, fetched_at } = await getNews({ maxAgeMs: 45 * 60 * 1000, waitMs: 3500 });
+      if (!items.length) {
+        return { count: 0, headlines: [], note: 'No headlines cached — the news feeds are unreachable (offline?).' };
+      }
+      const headlines = briefItems(items, { topic, limit: limit ?? 12 });
+      if (!headlines.length) {
+        return { count: 0, headlines: [], note: `Nothing in the current headlines matches “${topic}”.` };
+      }
+      return {
+        count: headlines.length,
+        as_of_minutes_ago: fetched_at ? Math.round((Date.now() - fetched_at) / 60000) : null,
+        sources: [...new Set(headlines.map((h) => h.source))].join(', '),
+        headlines,
+      };
+    },
+  },
+
   // ---- habits ---------------------------------------------------------------
 
   {
@@ -992,22 +1087,99 @@ export const TOOLS = [
     name: 'mark_attendance',
     access: 'mutate',
     description:
-      'Mark a schedule occurrence attended or missed (ids come from query_schedule). ' +
-      'NOTE: marking a CLASS missed queues an absence email for review.',
+      'Record whether the user attended a class (or appointment). Drive it the way they say it — ' +
+      'class_name + date ("web programming", "today"); occurrence_id is only for appointments or ' +
+      'when query_schedule already handed you one. status "clear" un-marks something recorded by ' +
+      'mistake. NOTE: marking a CLASS missed queues an absence email for review; clearing that ' +
+      'mark cancels the queued email.',
     input_schema: strict({
-      occurrence_id: { type: 'integer', description: 'The occurrence id from query_schedule.' },
-      status: { type: 'string', enum: ['attended', 'missed'] },
-    }, ['occurrence_id', 'status']),
+      class_name: {
+        type: 'string',
+        description: 'The class as the user names it — a partial name matches ("web programming").',
+      },
+      date: {
+        type: 'string',
+        description: 'YYYY-MM-DD, or "today" / "yesterday" / "tomorrow". Defaults to today.',
+      },
+      occurrence_id: { type: 'integer', description: 'An occurrence id from query_schedule.' },
+      status: { type: 'string', enum: ['attended', 'missed', 'excused', 'clear'] },
+    }, ['status']),
     summarize(i) {
-      const o = db.prepare('SELECT title, date, source_type FROM occurrences WHERE id = ?').get(i.occurrence_id);
-      const tail = i.status === 'missed' && o?.source_type === 'class' ? ' (queues an absence email)' : '';
-      return o
-        ? `Mark “${o.title}” on ${o.date} as ${i.status}${tail}`
-        : `Mark occurrence #${i.occurrence_id} as ${i.status}`;
+      const r = resolveOccurrence(i);
+      const what = r.row
+        ? `“${r.row.title}” on ${r.row.date}`
+        : i.class_name
+          ? `“${i.class_name}” on ${normalizeAttendanceDate(i.date).date ?? i.date ?? 'today'}`
+          : `occurrence #${i.occurrence_id}`;
+      if (i.status === 'clear') return `Clear the attendance mark on ${what}`;
+      const tail = i.status === 'missed' && r.row?.source_type === 'class'
+        ? ' (queues an absence email)' : '';
+      return `Mark ${what} as ${i.status}${tail}`;
     },
-    run({ occurrence_id, status }) {
-      const row = markAttendance(occurrence_id, status);
-      return row || { error: `No occurrence with id ${occurrence_id}.` };
+    run(i) {
+      const r = resolveOccurrence(i);
+      if (r.error) return { error: r.error };
+      // 'clear' isn't a stored status — it means "put this back the way it was":
+      // pending for a meeting that has happened, upcoming for one that hasn't.
+      const status = i.status === 'clear'
+        ? (r.row.date <= dateStr() ? 'pending' : 'upcoming')
+        : i.status;
+      const row = markAttendance(r.row.id, status);
+      if (!row) return { error: `No occurrence with id ${r.row.id}.` };
+      return {
+        ok: true,
+        occurrence_id: row.id,
+        title: row.title,
+        date: row.date,
+        status: row.attendance_status,
+        cleared: i.status === 'clear' || undefined,
+        note: i.status === 'missed' && row.source_type === 'class'
+          ? 'An absence email is queued for review.'
+          : undefined,
+      };
+    },
+  },
+
+  {
+    name: 'attendance_record',
+    access: 'read',
+    description:
+      'The user\'s class attendance record — how many meetings of each class they attended, ' +
+      'missed or were excused from, the percentage, and which past meetings are still unrecorded. ' +
+      'Use for "how many classes have I missed", "what\'s my attendance in database programming", ' +
+      '"did I log Monday". class_name narrows it to one class.',
+    input_schema: strict({
+      class_name: { type: 'string', description: 'Optional — a partial class name narrows the record.' },
+    }, []),
+    run({ class_name }) {
+      let classes = db.prepare('SELECT id, name, days FROM classes ORDER BY name').all();
+      if (class_name) {
+        const r = resolveRow('classes', { name: class_name });
+        if (r.error) return { error: r.error };
+        classes = classes.filter((c) => c.id === r.row.id);
+      }
+      const today = dateStr();
+      const rows = classes.map((c) => {
+        const counts = { attended: 0, missed: 0, excused: 0 };
+        const unrecorded = [];
+        const occs = db.prepare(
+          `SELECT date, attendance_status FROM occurrences
+            WHERE source_type = 'class' AND source_id = ? ORDER BY date`
+        ).all(c.id);
+        for (const o of occs) {
+          if (o.attendance_status in counts) counts[o.attendance_status] += 1;
+          // A meeting that has already happened but carries no verdict is the
+          // actionable half of this answer — it is what Spidey should offer to log.
+          else if (o.date <= today) unrecorded.push(o.date);
+        }
+        return {
+          class_id: c.id, class: c.name.trim(), ...counts, ...attendanceRate(counts),
+          meetings_total: occs.length,
+          unrecorded_count: unrecorded.length,
+          unrecorded_recent: unrecorded.slice(-5),
+        };
+      });
+      return { count: rows.length, classes: rows };
     },
   },
 
@@ -1511,6 +1683,102 @@ export const TOOLS = [
     },
   },
 
+  // ---- internships (the Summer-2027 board) ------------------------------------
+
+  {
+    name: 'list_internships',
+    access: 'read',
+    description: 'The internship application board: company, role, tiers, applied status, apply URL.',
+    input_schema: strict({}),
+    run() {
+      const { internships, total, appliedCount } = listInternships();
+      return {
+        count: total,
+        applied: appliedCount,
+        internships: internships.map((r) => ({
+          id: r.id, company: r.company, role: r.role, tier: r.tier, fit: r.fit,
+          applied: r.applied, url: r.url,
+        })),
+      };
+    },
+  },
+
+  {
+    name: 'set_internship_applied',
+    access: 'mutate',
+    description:
+      'Check an internship application off (or un-check it). Match by exact company name from ' +
+      'list_internships; add role when one company has several postings.',
+    input_schema: strict({
+      company: { type: 'string', description: 'Exact company name (case-insensitive).' },
+      role: { type: 'string', description: 'Disambiguates when the company has multiple postings.' },
+      applied: { type: 'boolean' },
+    }, ['company', 'applied']),
+    summarize: (i) => `Mark ${i.company}${i.role ? ` (${i.role})` : ''} ${i.applied ? 'APPLIED' : 'not applied'}`,
+    run(i) {
+      const all = listInternships().internships.filter((r) => r.company.toLowerCase() === i.company.toLowerCase());
+      const rows = i.role ? all.filter((r) => r.role.toLowerCase().includes(i.role.toLowerCase())) : all;
+      if (!rows.length) return { error: `No internship matches “${i.company}”${i.role ? ` / “${i.role}”` : ''}.` };
+      if (rows.length > 1) {
+        return { error: `Ambiguous — ${i.company} has: ${rows.map((r) => r.role).join('; ')}. Pass role.` };
+      }
+      const out = setInternshipApplied(rows[0].id, i.applied);
+      return { ok: true, company: rows[0].company, role: rows[0].role, applied: i.applied, board: out ?? undefined };
+    },
+  },
+
+  {
+    name: 'add_internship',
+    access: 'mutate',
+    description: 'Add a target to the internship board. url is the application page (required — the checkbox links to it).',
+    input_schema: strict({
+      company: { type: 'string' },
+      role: { type: 'string' },
+      url: { type: 'string', description: 'The application page URL.' },
+      tier: { type: 'string', enum: ['S', 'A', 'B'], description: 'Program quality tier. Default B.' },
+      location: { type: 'string' },
+    }, ['company', 'role', 'url']),
+    summarize: (i) => `Add internship target ${i.company} — ${i.role}`,
+    run(i) {
+      listInternships(); // ensures the board is seeded before we append (return unused)
+      const max = db.prepare('SELECT COALESCE(MAX(sort_order), 0) m FROM internships').get().m;
+      const id = db.prepare(
+        `INSERT INTO internships (company, role, url, tier, fit, location, sort_order)
+         VALUES (?,?,?,?,?,?,?)`
+      ).run(i.company, i.role, i.url, i.tier ?? 'B', 'C', i.location ?? null, max + 1).lastInsertRowid;
+      emit({
+        source: 'internships', kind: 'internship.added', actor: 'agent',
+        ref: { type: 'internship', id }, payload: { company: i.company, role: i.role },
+      });
+      return db.prepare('SELECT * FROM internships WHERE id = ?').get(id);
+    },
+  },
+
+  {
+    name: 'delete_internship',
+    access: 'mutate',
+    description: 'Remove a target from the internship board. Exact company (plus role when ambiguous).',
+    input_schema: strict({
+      company: { type: 'string', description: 'Exact company name (case-insensitive).' },
+      role: { type: 'string', description: 'Disambiguates when the company has multiple postings.' },
+    }, ['company']),
+    summarize: (i) => `Remove internship target ${i.company}${i.role ? ` (${i.role})` : ''}`,
+    run(i) {
+      const all = listInternships().internships.filter((r) => r.company.toLowerCase() === i.company.toLowerCase());
+      const rows = i.role ? all.filter((r) => r.role.toLowerCase().includes(i.role.toLowerCase())) : all;
+      if (!rows.length) return { error: `No internship matches “${i.company}”${i.role ? ` / “${i.role}”` : ''}.` };
+      if (rows.length > 1) {
+        return { error: `Ambiguous — ${i.company} has: ${rows.map((r) => r.role).join('; ')}. Pass role.` };
+      }
+      db.prepare('DELETE FROM internships WHERE id = ?').run(rows[0].id);
+      emit({
+        source: 'internships', kind: 'internship.removed', actor: 'agent',
+        ref: { type: 'internship', id: rows[0].id }, payload: { company: rows[0].company, role: rows[0].role },
+      });
+      return { ok: true, deleted: `${rows[0].company} — ${rows[0].role}` };
+    },
+  },
+
   {
     name: 'list_notifications',
     access: 'read',
@@ -1529,92 +1797,74 @@ export const TOOLS = [
   },
 
   // ---- map -----------------------------------------------------------------------------
+  //
+  // v0.127.0 replaced the three list/add/delete_map_place tools. They pinned
+  // arbitrary places on the retired Leaflet /map tab, whose table is gone; the
+  // geography that survived is people-shaped — contacts pinned where they live,
+  // on the Spidey Map. Adding and removing a contact is add_person /
+  // delete_person, so only the positioning needs a tool of its own.
 
   {
-    name: 'list_map_places',
-    access: 'read',
-    description:
-      'Saved places on the map (markers): name, category (food/hotspot/crime/gang/home/other), notes, linked person.',
-    input_schema: strict({
-      category: { type: 'string', description: 'Filter by category; omit for all.' },
-    }),
-    run({ category }) {
-      const rows = db.prepare(
-        `SELECT m.id, m.category, m.name, m.notes, p.name AS person
-           FROM map_items m LEFT JOIN people p ON p.id = m.person_id
-          WHERE m.kind = 'marker' ${category ? 'AND m.category = ?' : ''}
-          ORDER BY m.category, m.name LIMIT 100`
-      ).all(...(category ? [category] : []));
-      return { count: rows.length, places: rows };
-    },
-  },
-
-  {
-    name: 'add_map_place',
+    name: 'pin_contact',
     access: 'mutate',
     description:
-      'Pin a place (marker) on the map. Position it with lat/lng, OR with `near` — the exact ' +
-      'name of an existing place to drop it beside (see list_map_places). No geocoder: HQ stays offline.',
+      'Place a contact on the Spidey Map. Position with lat/lng, or with `near` — the exact name of an ' +
+      'already-pinned contact to drop them beside. Pass clear: true to remove their pin (the contact stays). ' +
+      'There is no geocoder: HQ stays offline, so a place NAME alone cannot be turned into coordinates.',
     input_schema: strict({
-      name: { type: 'string' },
-      category: { type: 'string', enum: ['food', 'hotspot', 'crime', 'gang', 'home', 'other'] },
+      person: { type: 'string', description: 'Exact contact name (or numeric id as a string).' },
       lat: { type: 'number' },
       lng: { type: 'number' },
-      near: { type: 'string', description: 'Exact name of an existing map place to drop this one next to.' },
-      notes: { type: 'string' },
-    }, ['name', 'category']),
-    summarize: (i) => `Pin “${i.name}” (${i.category}) on the map${i.near ? ` near “${i.near}”` : ''}`,
+      near: { type: 'string', description: 'Exact name of an already-pinned contact to drop this one next to.' },
+      clear: { type: 'boolean', description: 'Remove the pin instead of setting one.' },
+    }, ['person']),
+    summarize: (i) =>
+      i.clear ? `Remove ${i.person}'s map pin` : `Pin ${i.person} on the map${i.near ? ` near “${i.near}”` : ''}`,
     run(i) {
+      const r = resolveExact('people', /^\d+$/.test(i.person) ? { id: Number(i.person) } : { name: i.person });
+      if (r.error) return { error: r.error };
+      const p = r.row;
+
+      if (i.clear) {
+        db.prepare('UPDATE people SET lat = NULL, lng = NULL WHERE id = ?').run(p.id);
+        emit({ source: 'people', kind: 'person.unpinned', actor: 'agent', ref: { type: 'person', id: p.id }, payload: { name: p.name } });
+        return { ok: true, unpinned: p.name };
+      }
+
       let lat = i.lat, lng = i.lng;
       if (lat == null || lng == null) {
-        if (!i.near) return { error: 'Give lat/lng, or `near` (an existing place name from list_map_places).' };
+        if (!i.near) return { error: 'Give lat/lng, or `near` (the exact name of an already-pinned contact).' };
         const anchor = db.prepare(
-          `SELECT lat, lng FROM map_items WHERE kind = 'marker' AND LOWER(name) = LOWER(?)`
+          'SELECT name, lat, lng FROM people WHERE LOWER(name) = LOWER(?) AND lat IS NOT NULL'
         ).get(i.near);
-        if (!anchor) return { error: `No map place named exactly “${i.near}”.` };
+        if (!anchor) return { error: `No pinned contact named exactly “${i.near}”.` };
         lat = anchor.lat + 0.0012; // ~130m offset so the pins don't stack
         lng = anchor.lng + 0.0012;
       }
-      const id = db.prepare(
-        `INSERT INTO map_items (kind, category, name, notes, lat, lng) VALUES ('marker', ?, ?, ?, ?, ?)`
-      ).run(i.category, i.name, i.notes ?? null, lat, lng).lastInsertRowid;
-      emit({
-        source: 'map', kind: 'map.place_added', actor: 'agent',
-        ref: { type: 'map_item', id }, payload: { name: i.name, category: i.category },
-      });
-      return db.prepare('SELECT id, kind, category, name, lat, lng, notes FROM map_items WHERE id = ?').get(id);
-    },
-  },
+      if (Math.abs(lat) > 90 || Math.abs(lng) > 180) return { error: `${lat}, ${lng} is not on Earth.` };
 
-  {
-    name: 'delete_map_place',
-    access: 'mutate',
-    description: 'Remove a pinned place from the map by its exact name (see list_map_places).',
-    input_schema: strict({
-      name: { type: 'string', description: 'Exact place name (case-insensitive).' },
-    }, ['name']),
-    summarize: (i) => `Remove map pin “${i.name}”`,
-    run(i) {
-      const rows = db.prepare(
-        `SELECT id, name, category FROM map_items WHERE kind = 'marker' AND LOWER(name) = LOWER(?)`
-      ).all(i.name);
-      if (!rows.length) return { error: `No map place named exactly “${i.name}”.` };
-      if (rows.length > 1) {
-        return { error: `Ambiguous — ${rows.length} pins named “${i.name}” (${rows.map((r) => `#${r.id} ${r.category}`).join(', ')}).` };
-      }
-      db.prepare('DELETE FROM map_items WHERE id = ?').run(rows[0].id);
+      db.prepare('UPDATE people SET lat = ?, lng = ? WHERE id = ?').run(lat, lng, p.id);
       emit({
-        source: 'map', kind: 'map.place_removed', actor: 'agent',
-        ref: { type: 'map_item', id: rows[0].id }, payload: { name: rows[0].name },
+        source: 'people', kind: 'person.pinned', actor: 'agent',
+        ref: { type: 'person', id: p.id }, payload: { name: p.name, lat, lng },
       });
-      return { ok: true, deleted: rows[0].name };
+      return { ok: true, person: p.name, lat, lng };
     },
   },
 
   // ---- résumé -----------------------------------------------------------------
   // Reuses lib/resume.js so the agent and the Resume tab are one code path.
-  // Addressed by LABEL (or defaults to the master), sections by TITLE, so the
+  // Addressed by LABEL (or defaults to the master), sections by NAME, so the
   // model never has to guess ids.
+  //
+  // A résumé is a Reactive-Resume-v5 document whose twelve sections each have
+  // their OWN field names (a job has company/position/period, a degree has
+  // school/degree/grade, a certification has title/issuer/date). These tools
+  // deliberately do NOT expose that: they speak one generic entry vocabulary
+  // (title / organization / location / dates / bullets) that lib/resume/entry.js
+  // maps onto whichever section is being written. Asking the model to pick the
+  // right one of twelve vocabularies before it can add a job is how you get an
+  // award with a `company` field.
   {
     name: 'list_resumes',
     access: 'read',
@@ -1622,43 +1872,42 @@ export const TOOLS = [
       'List the user\'s résumé versions (master + job-tailored variants) with labels and when each was last edited.',
     input_schema: strict({}),
     run() {
-      const rows = db.prepare(
-        'SELECT id, label, is_master, updated_at FROM resumes ORDER BY is_master DESC, id'
-      ).all();
-      return { count: rows.length, resumes: rows.map((r) => ({ ...r, is_master: !!r.is_master })) };
+      const rows = listResumes();
+      return { count: rows.length, resumes: rows };
     },
   },
   {
     name: 'get_resume',
     access: 'read',
     description:
-      'Read a résumé in full — contact details plus every section and entry (with bullets). ' +
-      'Omit label to get the master. Use this before suggesting edits or answering questions about the résumé.',
+      'Read a résumé — contact details, summary, and every section with its entries (including bullets and entry ids). ' +
+      'Omit label to get the master. Use this before suggesting edits, and to get the entry_id for updates and deletions.',
     input_schema: strict({
       label: { type: 'string', description: 'Which version, by label. Omit for the master résumé.' },
     }),
     run(i) {
       const { row, error } = resolveResume({ label: i.label });
       if (error) return { error };
-      return getFullResume(row.id);
+      return resumeForAgent(row.id);
     },
   },
   {
     name: 'add_resume_entry',
     access: 'mutate',
     description:
-      'Add an entry (a job, degree, project, or skill group) to a section of a résumé. ' +
-      'Section is addressed by title, e.g. "Experience". Bullets are the achievement lines.',
+      'Add an entry (a job, degree, project, certification, award, skill group…) to a section of a résumé. ' +
+      'Section is addressed by name, e.g. "Experience" or "experience". Bullets are the achievement lines. ' +
+      'If the section is not currently placed on a page it will be placed, so the entry actually shows up.',
     input_schema: strict({
-      section: { type: 'string', description: 'Section title, e.g. Experience / Education / Projects / Skills.' },
-      title: { type: 'string', description: 'Role, degree, project name, or skill-group name.' },
+      section: { type: 'string', description: 'Section name, e.g. Experience / Education / Projects / Skills / Certifications.' },
+      title: { type: 'string', description: 'Role, degree, project name, certification, or skill-group name.' },
       label: { type: 'string', description: 'Which résumé version. Omit for the master.' },
-      organization: { type: 'string', description: 'Employer or school.' },
+      organization: { type: 'string', description: 'Employer, school, issuer, or awarder.' },
       location: { type: 'string' },
       start_date: { type: 'string', description: 'Freeform, e.g. "Jun 2025".' },
       end_date: { type: 'string', description: 'Freeform. Omit if current.' },
       current: { type: 'boolean', description: 'True if this is ongoing ("Present").' },
-      bullets: { type: 'array', items: { type: 'string' }, description: 'Achievement lines.' },
+      bullets: { type: 'array', items: { type: 'string' }, description: 'Achievement lines. On Skills/Interests these become keywords.' },
     }, ['section', 'title']),
     summarize: (i) =>
       `Add “${i.title}”${i.organization ? ` at ${i.organization}` : ''} to the ${i.section} section` +
@@ -1666,11 +1915,10 @@ export const TOOLS = [
     run(i) {
       const r = resolveResume({ label: i.label });
       if (r.error) return { error: r.error };
-      const s = resolveSection(r.row.id, i.section);
-      if (s.error) return { error: s.error };
-      const added = addEntry(s.row.id, i);
+      const { section, label, ...fields } = i;
+      const added = addItem(r.row.id, section, fields, { actor: 'agent' });
       if (added.error) return { error: added.error };
-      return { ok: true, entry_id: added.id, resume: r.row.label, section: s.row.title };
+      return { ok: true, entry_id: added.id, resume: added.resume, section: added.section };
     },
   },
   {
@@ -1680,7 +1928,8 @@ export const TOOLS = [
       'Rewrite an existing résumé entry — retitle it, fix dates, or replace its bullets (e.g. tighten the wording). ' +
       'Call get_resume first to get the entry id. Only the fields you pass change; bullets REPLACE the existing list.',
     input_schema: strict({
-      entry_id: { type: 'integer', description: 'From get_resume.' },
+      entry_id: { type: 'string', description: 'From get_resume.' },
+      label: { type: 'string', description: 'Which résumé version the entry is on. Omit for the master.' },
       title: { type: 'string' },
       organization: { type: 'string' },
       location: { type: 'string' },
@@ -1690,16 +1939,17 @@ export const TOOLS = [
       bullets: { type: 'array', items: { type: 'string' }, description: 'Replaces ALL bullets on this entry.' },
     }, ['entry_id']),
     summarize: (i) => {
-      const row = db.prepare('SELECT title FROM resume_entries WHERE id = ?').get(i.entry_id);
-      const what = Object.keys(i).filter((k) => k !== 'entry_id');
-      return `Update résumé entry “${row?.title ?? `#${i.entry_id}`}” (${what.join(', ')})` +
+      const what = Object.keys(i).filter((k) => k !== 'entry_id' && k !== 'label');
+      return `Update résumé entry ${i.title ? `“${i.title}”` : `#${i.entry_id}`} (${what.join(', ')})` +
         (i.bullets ? ` — replacing bullets with ${i.bullets.length}` : '');
     },
     run(i) {
-      const { entry_id, ...patch } = i;
-      const r = updateEntry(entry_id, patch);
+      const { entry_id, label, ...patch } = i;
+      const r = resolveResume({ label });
       if (r.error) return { error: r.error };
-      return { ok: true, entry_id };
+      const out = updateItem(r.row.id, entry_id, patch, { actor: 'agent' });
+      if (out.error) return { error: out.error };
+      return { ok: true, entry_id, section: out.section };
     },
   },
   {
@@ -1708,21 +1958,23 @@ export const TOOLS = [
     description:
       'Remove one entry (a job, project, award, etc.) from a résumé. Call get_resume first for the entry id.',
     input_schema: strict({
-      entry_id: { type: 'integer', description: 'From get_resume.' },
+      entry_id: { type: 'string', description: 'From get_resume.' },
+      label: { type: 'string', description: 'Which résumé version. Omit for the master.' },
     }, ['entry_id']),
     summarize(i) {
-      const e = db.prepare('SELECT title, organization FROM resume_entries WHERE id = ?').get(i.entry_id);
-      return e ? `Delete résumé entry “${e.title}”${e.organization ? ` (${e.organization})` : ''}` : `Delete résumé entry #${i.entry_id}`;
+      const r = resolveResume({ label: i.label });
+      if (r.error) return `Delete résumé entry #${i.entry_id}`;
+      const found = findItem(getFullResume(r.row.id).data, i.entry_id);
+      return found
+        ? `Delete “${itemLabel(found.type, found.item)}” from the ${found.section.title} section`
+        : `Delete résumé entry #${i.entry_id}`;
     },
-    run({ entry_id }) {
-      const e = db.prepare('SELECT * FROM resume_entries WHERE id = ?').get(entry_id);
-      if (!e) return { error: `No résumé entry with id ${entry_id}.` };
-      db.prepare('DELETE FROM resume_entries WHERE id = ?').run(entry_id);
-      emit({
-        source: 'resume', kind: 'resume.entry_deleted', actor: 'agent',
-        ref: { type: 'resume_entry', id: entry_id }, payload: { title: e.title },
-      });
-      return { ok: true, deleted: e.title };
+    run(i) {
+      const r = resolveResume({ label: i.label });
+      if (r.error) return { error: r.error };
+      const out = deleteItem(r.row.id, i.entry_id, { actor: 'agent' });
+      if (out.error) return { error: out.error };
+      return { ok: true, deleted: out.title };
     },
   },
 
@@ -1747,9 +1999,34 @@ export const TOOLS = [
       const { label, ...patch } = i;
       const r = resolveResume({ label });
       if (r.error) return { error: r.error };
-      const out = setContact(r.row.id, patch);
+      const out = setContact(r.row.id, patch, { actor: 'agent' });
       if (out?.error) return { error: out.error };
       return { ok: true, resume: r.row.label };
+    },
+  },
+  {
+    name: 'set_resume_template',
+    access: 'mutate',
+    description:
+      `Change how a résumé LOOKS — its template, and optionally the accent colour and text size. ` +
+      `Templates: ${TEMPLATE_IDS.join(', ')}. This changes styling only; no content is touched.`,
+    input_schema: strict({
+      template: { type: 'string', enum: [...TEMPLATE_IDS], description: 'Which design to use.' },
+      label: { type: 'string', description: 'Which version. Omit for the master.' },
+      accent: { type: 'string', description: 'Accent colour as a hex code, e.g. "#2563a8".' },
+      font_size: { type: 'number', description: 'Body text size in points, 6–24. Smaller fits more on a page.' },
+    }, ['template']),
+    summarize: (i) =>
+      `Restyle the résumé as “${i.template}”${i.accent ? ` with accent ${i.accent}` : ''}${i.font_size ? ` at ${i.font_size}pt` : ''}`,
+    run(i) {
+      const r = resolveResume({ label: i.label });
+      if (r.error) return { error: r.error };
+      const ops = [{ op: 'set', path: 'metadata.template', value: i.template }];
+      if (i.accent) ops.push({ op: 'set', path: 'metadata.design.colors.primary', value: rgba(i.accent) });
+      if (i.font_size) ops.push({ op: 'set', path: 'metadata.typography.body.fontSize', value: Number(i.font_size) });
+      const out = applyResumeOps(r.row.id, ops, { actor: 'agent' });
+      if (out?.error) return { error: out.error };
+      return { ok: true, resume: r.row.label, template: i.template };
     },
   },
 

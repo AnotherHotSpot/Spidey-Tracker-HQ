@@ -23,18 +23,65 @@ export function resolveRecipient(cls) {
   return cls.professor_email || '';
 }
 
+// os_events kind per (source_type, new status). 'class.skipped' and
+// 'event.missed' predate the rest and are spelled exactly as they always were.
+const EVENT_KINDS = {
+  class: {
+    attended: 'class.attended',
+    missed: 'class.skipped',
+    excused: 'class.excused',
+    pending: 'class.unmarked',
+    upcoming: 'class.unmarked',
+  },
+  event: {
+    attended: 'event.attended',
+    missed: 'event.missed',
+    excused: 'event.excused',
+    pending: 'event.unmarked',
+    upcoming: 'event.unmarked',
+  },
+};
+
+/**
+ * Roll a set of status counts into the two numbers a record is read for.
+ * `held` = meetings with a recorded outcome; `rate` is attended out of the
+ * meetings that count against you, so an excused absence neither helps nor
+ * hurts. Null rate = nothing recorded yet (0% would be a lie).
+ */
+export function attendanceRate({ attended = 0, missed = 0, excused = 0 } = {}) {
+  const counted = attended + missed;
+  return {
+    held: attended + missed + excused,
+    rate: counted ? Math.round((attended / counted) * 100) : null,
+  };
+}
+
 export function markAttendance(occId, status) {
   const occ = db.prepare('SELECT * FROM occurrences WHERE id = ?').get(occId);
   if (!occ) return null;
   db.prepare('UPDATE occurrences SET attendance_status = ? WHERE id = ?').run(status, occId);
   if (status === 'missed' && occ.source_type === 'class') queueAbsenceEmail(occ);
+  // Correcting a mis-click: an absence email still sitting in the queue for a
+  // meeting that is no longer 'missed' is an apology for something that didn't
+  // happen, so drop it. Already-sent mail is history and stays.
+  if (occ.attendance_status === 'missed' && status !== 'missed') {
+    db.prepare(
+      `UPDATE email_log SET status = 'cancelled' WHERE occurrence_id = ? AND status = 'queued'`
+    ).run(occId);
+  }
   syncAttendanceActivity(occ, status); // productivity auto-log (idempotent)
-  if (status === 'missed') {
+  // Every recorded verdict goes on the bus, not just absences: the Classes tab
+  // reloads off `source: 'classes'`, so a mark ICE makes by voice has to be
+  // announced or an open page keeps showing the old record. The two original
+  // kinds keep their exact names — anything already reading them still reads
+  // the same thing.
+  const kind = EVENT_KINDS[occ.source_type === 'class' ? 'class' : 'event'][status];
+  if (kind) {
     emit({
       source: occ.source_type === 'class' ? 'classes' : 'events',
-      kind: occ.source_type === 'class' ? 'class.skipped' : 'event.missed',
+      kind,
       ref: { type: 'occurrence', id: occId },
-      payload: { title: occ.title, date: occ.date },
+      payload: { title: occ.title, date: occ.date, status },
     });
   }
   return db.prepare('SELECT * FROM occurrences WHERE id = ?').get(occId);

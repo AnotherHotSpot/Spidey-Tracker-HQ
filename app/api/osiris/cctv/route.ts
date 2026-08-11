@@ -32,6 +32,18 @@ import { fetchChicagoCameras } from './chicago';
 import { fetchChicagoWebcams } from './chicago-webcams';
 import { fetchIcelandCameras } from './iceland';
 import { fetchTaiwanCameras } from './taiwan';
+import { fetchCaltransCameras } from './caltrans';
+import { fetchVirginiaCameras } from './virginia';
+import { fetchDelawareCameras } from './delaware';
+import { fetchTennesseeCameras } from './tennessee';
+import { fetchAlabamaCameras } from './alabama';
+import { fetchMissouriCameras } from './missouri';
+import { fetchNewMexicoCameras } from './newmexico';
+import { CARS_FETCHERS, CARS_BOUNDS } from './cars';
+import { fetchArkansasCameras } from './arkansas';
+import { fetchWestVirginiaCameras } from './westvirginia';
+import { fetchNewJerseyCameras } from './newjersey';
+import { fetchWorldCams } from './worldcams';
 
 /**
  * OSIRIS — Worldwide CCTV Camera API v2
@@ -76,34 +88,9 @@ async function fetchWSDOTCameras(): Promise<any[]> {
 }
 
 // ── US-WEST: Caltrans California ──
-async function fetchCaltransCameras(): Promise<any[]> {
-  try {
-    const res = await stealthFetch('https://caltrans-gis.dot.ca.gov/arcgis/rest/services/CHhighway/CCTV/FeatureServer/0/query?where=1%3D1&outFields=*&f=json', { signal: AbortSignal.timeout(12000) });
-    if (!res.ok) return [];
-    const data = await res.json();
-    const cams = [];
-    for (const feature of (data?.features || [])) {
-      const p = feature.attributes;
-      const lat = p.latitude;
-      const lng = p.longitude;
-      const url = p.currentImageURL;
-      if (!lat || !lng || !url) continue;
-      cams.push({
-        id: `cal-${p.OBJECTID}`,
-        lat,
-        lng,
-        name: p.locationName || 'Caltrans',
-        city: p.nearbyPlace || p.county || 'California',
-        country: 'US',
-        feed_url: url,
-        source: 'Caltrans'
-      });
-    }
-    return cams;
-  } catch (e) {
-    return [];
-  }
-}
+// Now lives in ./caltrans.ts — it pages the whole ArcGIS service and reads the
+// live-HLS `streamingVideoURL` field (~1,960 video cameras) the old inline
+// snapshot-only version dropped.
 
 // ── CANADA: Ottawa, Toronto, Montreal, Quebec ──
 async function fetchCanadaCameras(): Promise<any[]> {
@@ -378,42 +365,10 @@ async function fetchAsiaCameras(): Promise<any[]> {
 // ── MIDDLE EAST: Israel, Lebanon ──
 async function fetchMiddleEastCameras(): Promise<any[]> {
   const cams: any[] = [];
-  
-  // Israel Curated (Embedded)
-  cams.push(
-    {
-      id: 'il-israel-multicam', lat: 32.0853, lng: 34.7818,
-      name: 'Israel Multi-Cam (Live)', city: 'Tel Aviv', country: 'Israel',
-      stream_url: 'https://www.youtube.com/embed/gmtlJ_m2r5A?autoplay=1&mute=1',
-      stream_type: 'iframe',
-      source: 'YouTube Live',
-    },
-    {
-      id: 'il-jerusalem-live', lat: 31.7767, lng: 35.2345,
-      name: 'Jerusalem Western Wall', city: 'Jerusalem', country: 'Israel',
-      stream_url: 'https://www.youtube.com/embed/77akujLn4k8?autoplay=1&mute=1',
-      stream_type: 'iframe',
-      source: 'YouTube Live',
-    }
-  );
 
-  // Lebanon Curated (Embedded)
-  cams.push(
-    {
-      id: 'lb-beirut-skyline', lat: 33.8938, lng: 35.5018,
-      name: 'Beirut Skyline Live', city: 'Beirut', country: 'Lebanon',
-      stream_url: 'https://www.youtube.com/embed/qJf4NqPKLjI?autoplay=1&mute=1',
-      stream_type: 'iframe',
-      source: 'YouTube Live',
-    },
-    {
-      id: 'lb-me-multicam', lat: 33.2721, lng: 35.2033,
-      name: 'Middle East Multi-Cam (Live)', city: 'Regional', country: 'Middle East',
-      stream_url: 'https://www.youtube.com/embed/oxT5R6I0N6E?autoplay=1&mute=1',
-      stream_type: 'iframe',
-      source: 'YouTube Live',
-    }
-  );
+  // The old inline Israel/Lebanon "multi-cam" embeds had all gone unplayable
+  // ("Video unavailable" / embedding disabled). Curated Middle-East YouTube cams
+  // (incl. a verified Jerusalem Western Wall EarthCam) now live in ./worldcams.ts.
 
   return cams;
 }
@@ -462,11 +417,29 @@ const REGION_FETCHERS: Record<string, () => Promise<any[]>> = {
   ...USA_511_FETCHERS,
   'iceland': fetchIcelandCameras,
   'taiwan': fetchTaiwanCameras,
+  // Caltrans (~1,960 live HLS) loads via the 'us-west' bundle above — do not add
+  // a second 'california' key or region=all would fetch it twice (duplicate pins).
+  'virginia': fetchVirginiaCameras,   // ~1,670 live HLS (vdotcameras.com)
+  'delaware': fetchDelawareCameras,   // ~360 live HLS (video.deldot.gov)
+  'tennessee': fetchTennesseeCameras, // ~670 live HLS (TDOT SmartWay / skyvdn)
+  'alabama': fetchAlabamaCameras,     // ~660 live HLS (ALGO Traffic / Wowza)
+  'missouri': fetchMissouriCameras,   // ~880 live HLS (MoDOT Traveler)
+  'newmexico': fetchNewMexicoCameras, // ~180 live HLS (NMRoads / Wowza)
+  ...CARS_FETCHERS,                   // Minnesota ~1,530, Colorado ~1,030, Indiana ~740, Iowa ~690, Kansas ~200 (CARS GraphQL)
+  'arkansas': fetchArkansasCameras,   // ~550 live HLS (iDrive, via proxy)
+  'westvirginia': fetchWestVirginiaCameras, // ~127 live HLS (WV511 / roadsummary)
+  'newjersey': fetchNewJerseyCameras, // ~137 live HLS (NJ Turnpike Authority)
+  // Curated worldwide YouTube-live + a few standalone agency HLS. Small static
+  // list, always loaded (see getRegionsForBounds) so the iconic cams show
+  // everywhere, not only when the viewport is panned over them.
+  'worldcams': fetchWorldCams,
 };
 
 // Determine which regions to fetch based on viewport bounds
 function getRegionsForBounds(lat: number, lng: number, radius: number): string[] {
-  const regions: string[] = [];
+  // Curated worldwide live-video cams are a tiny static list (no network fetch),
+  // so they load for every viewport rather than being viewport-gated.
+  const regions: string[] = ['worldcams'];
   // UK
   if (lat > 49 && lat < 61 && lng > -8 && lng < 2) regions.push('uk');
   // US-East
@@ -484,6 +457,28 @@ function getRegionsForBounds(lat: number, lng: number, radius: number): string[]
   if (lat > 40.2 && lat < 41.1 && lng > -74.4 && lng < -73.6) regions.push('nyc');
   // Maryland (MDOT SHA CHART) — ~550 cameras, nearly all with live HLS.
   if (lat > 37.8 && lat < 39.9 && lng > -79.7 && lng < -74.8) regions.push('maryland');
+  // Virginia (VDOT 511) — ~1,670 cameras, every one a live HLS stream.
+  if (lat > 36.5 && lat < 39.5 && lng > -83.7 && lng < -75.2) regions.push('virginia');
+  // Delaware (DelDOT) — ~360 live-HLS video cameras.
+  if (lat > 38.4 && lat < 39.9 && lng > -75.8 && lng < -74.9) regions.push('delaware');
+  // Tennessee (TDOT SmartWay) — ~670 live-HLS video cameras.
+  if (lat > 34.9 && lat < 36.7 && lng > -90.4 && lng < -81.6) regions.push('tennessee');
+  // Alabama (ALGO Traffic) — ~660 live-HLS video cameras.
+  if (lat > 30.1 && lat < 35.1 && lng > -88.6 && lng < -84.8) regions.push('alabama');
+  // Missouri (MoDOT) — ~880 live-HLS video cameras.
+  if (lat > 35.9 && lat < 40.7 && lng > -95.9 && lng < -88.9) regions.push('missouri');
+  // New Mexico (NMRoads) — ~180 live-HLS video cameras.
+  if (lat > 31.2 && lat < 37.1 && lng > -109.1 && lng < -102.9) regions.push('newmexico');
+  // CARS-platform states (Minnesota, Colorado, Indiana, Iowa, Kansas), hit-tested by box.
+  for (const [name, b] of Object.entries(CARS_BOUNDS)) {
+    if (lat > b.minLat && lat < b.maxLat && lng > b.minLng && lng < b.maxLng) regions.push(name);
+  }
+  // Arkansas (iDrive) — ~550 live HLS video cameras (served via the HLS proxy).
+  if (lat > 33.0 && lat < 36.5 && lng > -94.6 && lng < -89.6) regions.push('arkansas');
+  // West Virginia (WV511) — ~127 live HLS video cameras.
+  if (lat > 37.2 && lat < 40.7 && lng > -82.7 && lng < -77.7) regions.push('westvirginia');
+  // New Jersey Turnpike Authority — ~137 live HLS video cameras.
+  if (lat > 38.9 && lat < 41.4 && lng > -75.6 && lng < -73.9) regions.push('newjersey');
   // Chicago / Gateway (LMIGA) — IL Tollway + IDOT + InDOT + WisDOT snapshots.
   if (lat > 38.0 && lat < 43.6 && lng > -91.5 && lng < -84.8) regions.push('chicago');
   // South Carolina (SCDOT via the Iteris ATIS geojson).

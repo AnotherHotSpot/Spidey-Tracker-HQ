@@ -13,12 +13,68 @@ import { recordActivity, refreshGoalStatuses } from './activity.js';
 export const GOAL_FIELDS = [
   'title', 'description', 'cadence', 'metric_type', 'target_value',
   'source_filter', 'project_id', 'period_start', 'period_end', 'status',
-  'category', 'recurring',
+  'category', 'recurring', 'habit_id',
 ];
 
 const CADENCES = ['weekly', 'monthly', 'yearly'];
 const METRICS = ['count', 'minutes', 'currency', 'percent'];
+const STATUSES = ['active', 'met', 'missed', 'archived'];
 const CADENCE_PERIOD = { weekly: 'week', monthly: 'month', yearly: 'year' };
+
+/**
+ * Reject values the goal engine cannot act on.
+ *
+ * `createGoal` has always COERCED unknown cadence/metric to a default, but
+ * `updateGoal` validated nothing at all, so a PATCH could store
+ * `cadence: 'fortnightly'`, `metric_type: 'bananas'` or `status: 'vibing'`
+ * verbatim. Each fails silently rather than loudly: a bad cadence rolls the
+ * goal weekly regardless of what it claims, a bad metric breaks the displayed
+ * unit, and a status outside the four known ones drops the goal out of
+ * `refreshGoalStatuses` entirely — it then never advances, never rolls and
+ * never completes, while still looking like a live goal on the page.
+ *
+ * Returns an error string, or null.
+ *
+ * `only` scopes the single-field checks to the keys actually being written.
+ * That matters for a validator retrofitted onto live data: checking a MERGED
+ * row would mean one pre-existing bad value locked the goal against every
+ * future edit, including the edit that would fix it. Cross-field rules (the
+ * period window) still read merged values, because that is the only way they
+ * mean anything.
+ */
+export function validateGoal(g = {}, { only = null } = {}) {
+  const checks = (k) => !only || only.has(k);
+
+  if (checks('cadence') && g.cadence != null && !CADENCES.includes(g.cadence)) {
+    return `cadence must be one of ${CADENCES.join(', ')}`;
+  }
+  if (checks('metric_type') && g.metric_type != null && !METRICS.includes(g.metric_type)) {
+    return `metric_type must be one of ${METRICS.join(', ')}`;
+  }
+  if (checks('status') && g.status != null && !STATUSES.includes(g.status)) {
+    return `status must be one of ${STATUSES.join(', ')}`;
+  }
+  // An absent target is fine (it defaults to 1); a PRESENT one that isn't a
+  // positive number is not — `Number('abc') || 1` used to turn a typo into a
+  // target of 1, i.e. a goal that is already met the moment it exists.
+  if (checks('target_value') && g.target_value != null && g.target_value !== '') {
+    const t = Number(g.target_value);
+    if (!Number.isFinite(t)) return `target_value "${g.target_value}" is not a number`;
+    if (t <= 0) return 'target_value must be greater than zero';
+  }
+  if (g.period_start && g.period_end && g.period_end < g.period_start) {
+    return `period end ${g.period_end} is before period start ${g.period_start}`;
+  }
+  // A habit_id pointing at nothing is the worst kind of wrong here: the goal
+  // looks attached, but entity_ids matches no event, so the bar sits at zero
+  // forever with no indication why.
+  if (checks('habit_id') && g.habit_id != null && g.habit_id !== '') {
+    const h = Number(g.habit_id);
+    if (!Number.isInteger(h) || h <= 0) return `habit_id "${g.habit_id}" is not a habit id`;
+    if (!db.prepare('SELECT 1 FROM habits WHERE id = ?').get(h)) return `no habit with id ${h}`;
+  }
+  return null;
+}
 
 // Whitelist + light normalization shared by create and update: '' → null so a
 // cleared field blanks its column, and a structured source_filter is JSON-encoded
@@ -28,6 +84,16 @@ export function goalBody(input = {}) {
   for (const f of GOAL_FIELDS) if (f in input) out[f] = input[f] === '' ? null : input[f];
   if (out.source_filter && typeof out.source_filter !== 'string') {
     out.source_filter = JSON.stringify(out.source_filter);
+  }
+  // A habit-fed goal DERIVES its source_filter instead of trusting the caller's.
+  // The two describe the same thing and must never disagree — a goal that says
+  // "fed by habit 3" while filtering on habit 7's events is unfixable from the
+  // UI, since only one of the pair is visible there.
+  if ('habit_id' in out) {
+    out.habit_id = out.habit_id == null ? null : Number(out.habit_id);
+    out.source_filter = out.habit_id
+      ? JSON.stringify({ event_types: ['habit.checked'], entity_ids: [out.habit_id] })
+      : JSON.stringify({ sources: ['manual'] }); // detached → back to you-log-it
   }
   if ('recurring' in out) out.recurring = out.recurring ? 1 : 0; // TEXT/bool → 0|1
   return out;
@@ -41,9 +107,11 @@ export function goalBody(input = {}) {
 export function createGoal(input) {
   const g = goalBody(input);
   if (!g.title) return { error: 'title required' };
+  const invalid = validateGoal(g);
+  if (invalid) return { error: invalid };
   g.cadence = CADENCES.includes(g.cadence) ? g.cadence : 'weekly';
   g.metric_type = METRICS.includes(g.metric_type) ? g.metric_type : 'count';
-  g.target_value = Number(g.target_value) || 1;
+  g.target_value = g.target_value == null ? 1 : Number(g.target_value);
   if (!g.period_start || !g.period_end) {
     const r = periodRange(CADENCE_PERIOD[g.cadence], new Date());
     g.period_start = g.period_start || r.start;
@@ -64,6 +132,11 @@ export function updateGoal(id, patch) {
   const cur = db.prepare('SELECT * FROM goals WHERE id = ?').get(id);
   if (!cur) return { error: `No goal with id ${id}.` };
   const g = goalBody(patch);
+  // Single-field rules apply to what this patch WRITES; the period window is
+  // checked against the merged row, since a body moving only `period_end` has
+  // to be compared with the `period_start` already stored.
+  const invalid = validateGoal({ ...cur, ...g }, { only: new Set(Object.keys(g)) });
+  if (invalid) return { error: invalid };
   const cols = Object.keys(g);
   if (cols.length) {
     db.prepare(`UPDATE goals SET ${cols.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`)

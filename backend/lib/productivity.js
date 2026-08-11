@@ -132,6 +132,14 @@ export function goalProgress(goal) {
     conds.push(`event_type IN (${f.event_types.map(() => '?').join(',')})`);
     args.push(...f.event_types);
   }
+  // Narrow to specific rows of whatever the event_type refers to. The reason it
+  // exists: a goal attached to ONE habit. Without it the only habit filter was
+  // event_type = 'habit.checked', which counts every habit you own — so "20
+  // PenTest+ sessions" would tick up when you checked "drink water".
+  if (Array.isArray(f.entity_ids) && f.entity_ids.length) {
+    conds.push(`entity_id IN (${f.entity_ids.map(() => '?').join(',')})`);
+    args.push(...f.entity_ids);
+  }
   if (goal.project_id) { conds.push('project_id = ?'); args.push(goal.project_id); }
   const where = conds.join(' AND ');
 

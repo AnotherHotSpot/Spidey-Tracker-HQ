@@ -1,5 +1,5 @@
 import { db } from '@/backend/db';
-import { insertTx } from '@/backend/lib/budget';
+import { insertTx, validateTx } from '@/backend/lib/budget';
 import { recordActivity } from '@/backend/lib/activity';
 import { json, body } from '@/lib/http';
 
@@ -11,11 +11,16 @@ export async function POST(req) {
   const input = await body(req);
   const rows = Array.isArray(input?.rows) ? input.rows : [];
   let n = 0;
+  // A whole import must not fail because one row is junk, but the rows that
+  // were dropped have to be REPORTED — silently importing 47 of 50 and saying
+  // "imported 47" reads as success.
+  const skipped = [];
   // node:sqlite has no .transaction() — BEGIN/COMMIT/ROLLBACK by hand.
   db.exec('BEGIN');
   try {
-    for (const t of rows) {
-      if (!t.date || t.amount == null) continue;
+    for (const [i, t] of rows.entries()) {
+      const invalid = validateTx(t);
+      if (invalid) { skipped.push({ row: i + 1, reason: invalid }); continue; }
       insertTx(t);
       n++;
     }
@@ -33,5 +38,5 @@ export async function POST(req) {
       dedupe_key: null, // repeatable
     });
   }
-  return json({ imported: n });
+  return json({ imported: n, skipped: skipped.length, skippedRows: skipped.slice(0, 20) });
 }

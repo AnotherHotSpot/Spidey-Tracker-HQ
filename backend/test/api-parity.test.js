@@ -160,6 +160,123 @@ test('Content Protocol masks life data but leaves the /api/os control plane real
   );
 });
 
+// The calendar's all-day row keys off `start_time IS NULL`, which only happens
+// when datetime_start is DATE-ONLY. The form used to force ' 00:00', so every
+// timeless appointment became a midnight block clamped to the top of the day.
+test('a date-only appointment produces an all-day occurrence', async () => {
+  const res = await fetch(server.origin + '/api/events', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ title: 'All-day probe', datetime_start: '2027-04-02' }),
+  });
+  assert.equal(res.status, 201);
+  const created = await res.json();
+  assert.equal(created.datetime_start, '2027-04-02');
+
+  const cal = await (await fetch(`${server.origin}/api/calendar?start=2027-04-02&end=2027-04-02`)).json();
+  const occ = cal.occurrences.find((o) => o.title === 'All-day probe');
+  assert.ok(occ, 'the appointment must appear on the calendar');
+  assert.equal(occ.start_time, null, 'no start time means all-day, not midnight');
+
+  await fetch(`${server.origin}/api/events/${created.id}`, { method: 'DELETE' });
+});
+
+// Editing rebuilt datetime_end from the START date, so opening and saving an
+// overnight appointment dragged its end back before its start.
+test('an overnight appointment keeps its next-day end through a round trip', async () => {
+  const res = await fetch(server.origin + '/api/events', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      title: 'Night probe',
+      datetime_start: '2027-04-03 23:00',
+      datetime_end: '2027-04-04 02:00',
+    }),
+  });
+  const created = await res.json();
+
+  // What the form now sends back when you save without changing anything.
+  await fetch(`${server.origin}/api/events/${created.id}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      title: 'Night probe',
+      datetime_start: '2027-04-03 23:00',
+      datetime_end: '2027-04-04 02:00',
+    }),
+  });
+  const after = await (await fetch(`${server.origin}/api/events/${created.id}`)).json();
+  assert.equal(after.datetime_end, '2027-04-04 02:00', 'the end must not fall back to the start date');
+  assert.ok(after.datetime_end > after.datetime_start, 'end must stay after start');
+
+  await fetch(`${server.origin}/api/events/${created.id}`, { method: 'DELETE' });
+});
+
+// The People sidebar reads these off the list endpoint — search across more
+// than the name, the "last touched" line, and the four sort orders. Losing a
+// column here degrades the UI silently (search stops matching, sorts go flat).
+test('the people list carries the sidebar columns', async () => {
+  await givenPeople();
+  const list = await (await fetch(server.origin + '/api/people')).json();
+  assert.ok(list.length > 0, 'need people');
+  for (const col of ['traits', 'how_met', 'location', 'email', 'created_at', 'connection_count', 'note_count', 'last_interaction']) {
+    assert.ok(col in list[0], `people list is missing ${col}`);
+  }
+  // v0.127.0 — the Spidey Map contacts panel reads these straight off the list
+  // and renders no pin at all if they are absent.
+  for (const col of ['lat', 'lng', 'notes', 'group_ids']) {
+    assert.ok(col in list[0], `people list is missing ${col}`);
+  }
+});
+
+// The pin is the whole contacts feature. normalizePerson coerces and range-
+// checks the coordinates, and a silent drop there looks exactly like "the map
+// is broken" from the panel — nothing errors, the dot just never appears.
+test('a contact pin round-trips through PATCH, and off-globe values are rejected', async () => {
+  await givenPeople();
+  const people = await (await fetch(server.origin + '/api/people')).json();
+  const id = people[0].id;
+  const patch = (body) => fetch(`${server.origin}/api/people/${id}`, {
+    method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  }).then((r) => r.json());
+
+  // Strings are what an <input> hands you; they must land as REAL numbers.
+  const pinned = await patch({ lat: '40.0', lng: '-75.0' });
+  assert.equal(pinned.lat, 40.0);
+  assert.equal(pinned.lng, -75.0);
+
+  const bogus = await patch({ lat: 999, lng: -75.0 });
+  assert.equal(bogus.lat, null, 'a latitude off the globe must not be stored');
+
+  const cleared = await patch({ lat: null, lng: null });
+  assert.equal(cleared.lat, null);
+  assert.equal(cleared.lng, null);
+});
+
+// Guards a real trap: the Content Protocol routes any key containing "contact"
+// to the NAME masker, so calling this column `last_contact` rewrote a date into
+// a fake person's name. Whatever it is called, it must stay date-shaped.
+test('the last-interaction column survives the Content Protocol as a date', async () => {
+  await givenPeople();
+  const people = await (await fetch(server.origin + '/api/people')).json();
+  const id = people[0].id;
+  const res = await fetch(`${server.origin}/api/people/${id}/interactions`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ date: '2026-08-01', kind: 'call', body: 'mask probe' }),
+  });
+  assert.equal(res.status, 201);
+
+  await setProtocol(true);
+  try {
+    const masked = await (await fetch(server.origin + '/api/people')).json();
+    const row = masked.find((p) => p.id === id);
+    assert.match(row.last_interaction, /^\d{4}-\d{2}-\d{2}$/, 'last_interaction must not be name-masked');
+  } finally {
+    await setProtocol(false);
+  }
+});
+
 test('the mask is deterministic — the same real value maps to the same alias', async () => {
   await givenPeople();
   await setProtocol(true);

@@ -16,17 +16,21 @@ import QuickAdd from '@/components/QuickAdd';
 import CommandPalette from '@/components/CommandPalette';
 import MiniPlayer from '@/components/MiniPlayer';
 import VoiceOrb from '@/components/os/VoiceOrb';
+import LockScreen from '@/components/os/LockScreen';
 import MorningBrief from '@/components/os/MorningBrief';
 import ProtocolBar from '@/components/os/ProtocolBar';
 import OsNavigator from '@/components/os/OsNavigator';
+import { PinBadge, SpideyEyes, CornerWeb } from '@/components/TrackerPins';
+import { SpiderMarkPaths } from '@/components/spiderMark';
 import { api } from '@/lib/api';
 import { devTabsOn } from '@/lib/devtabs';
 
 // Nav is grouped so the sidebar stays scannable as HQ grows. Groups collapse;
 // the group holding the current page opens automatically.
+// Each group wears one of the tracker's sighting pins (components/TrackerPins).
 const NAV_GROUPS = [
   {
-    id: 'schedule', label: 'Schedule',
+    id: 'schedule', label: 'Schedule', pin: { color: 'blue', kind: 'star' },
     items: [
       { to: '/calendar', label: 'Calendar' },
       { to: '/classes', label: 'Classes' },
@@ -34,28 +38,31 @@ const NAV_GROUPS = [
     ],
   },
   {
-    id: 'life', label: 'Life',
+    // The Life group is gone as of v0.127.0. People and Map moved to the Spidey
+    // Map (contacts panel), Habits merged into Progress, and Budget alone did
+    // not justify a group — it sits with the other two "numbers about me over
+    // time" surfaces instead.
+    id: 'progress', label: 'Progress', pin: { color: 'white', kind: 'star' },
     items: [
-      { to: '/people', label: 'People' },
-      { to: '/map', label: 'Map' },
+      { to: '/goals', label: 'Progress' },
       { to: '/budget', label: 'Budget' },
-      { to: '/habits', label: 'Habits' },
-    ],
-  },
-  {
-    id: 'progress', label: 'Progress',
-    items: [
-      { to: '/goals', label: 'Goals' },
       { to: '/insights', label: 'Insights' },
-      { to: '/review', label: 'Weekly Review' },
-      { to: '/resume', label: 'Resume' },
     ],
   },
   {
-    id: 'os', label: 'OS',
+    // Résumé + Internships were filed under Progress, which made "Progress"
+    // mean two unrelated things. They are one workflow: the job hunt.
+    id: 'career', label: 'Career', pin: { color: 'yellow', kind: 'spider' },
     items: [
-      { to: '/jarvis', label: '◆ Jarvis' },
-      { to: '/os/fetchers', label: 'Jarvis Settings' },
+      { to: '/resume', label: 'Resume' },
+      { to: '/internships', label: 'Internships' },
+    ],
+  },
+  {
+    id: 'os', label: 'OS', pin: { color: 'red', kind: 'spider' },
+    items: [
+      { to: '/jarvis', label: '◆ Spidey' },
+      { to: '/os/fetchers', label: 'Spidey Settings' },
       // Agent / Brain / Usage / Events are developer-facing. Hidden from the
       // nav by default; the routes stay live and the "Show developer tabs"
       // toggle in Settings reveals them again (dev: true).
@@ -66,17 +73,17 @@ const NAV_GROUPS = [
     ],
   },
   {
-    // OSIRIS lives in its own group rather than under Life or Media. It is not
-    // a personal-life tab: /map is your own pins and /scanner is the
-    // Broadcastify radio, both local and both untouched by this. OSIRIS is the
-    // global OSINT console — different job, different group.
-    id: 'intel', label: 'Intel',
+    // OSIRIS keeps its own group. Since v0.127.0 it is no longer purely a
+    // global-OSINT console — it also holds Contacts, the address book that used
+    // to be /people — but it stays here rather than under a personal heading:
+    // the map is the thing, and the contacts ride on it.
+    id: 'intel', label: 'Intel', pin: { color: 'white', kind: 'spider' },
     items: [
-      { to: '/osiris', label: '◆ OSIRIS' },
+      { to: '/osiris', label: '◆ SPIDEY MAP' },
     ],
   },
   {
-    id: 'media', label: 'Media',
+    id: 'media', label: 'Media', pin: { color: 'yellow', kind: 'star' },
     items: [
       { to: '/scanner', label: 'Scanner' },
       { to: '/music', label: 'Music' },
@@ -89,29 +96,21 @@ const groupFor = (path) =>
 
 const visibleItems = (items, dev) => items.filter((i) => !i.dev || dev);
 
-// The HQ flame — also mirrored in the favicon (app/layout.jsx).
-function FlameLogo() {
+// The HQ spider — the chest-emblem mark of the Spider-Man overhaul; the same
+// art (components/spiderMark.jsx) drives the favicon, voice emblem, pin
+// badges and Spidey Map header.
+function SpiderLogo() {
   return (
     <svg className="brand-logo" viewBox="0 0 32 32" aria-hidden="true">
       <defs>
-        <linearGradient id="hq-flame" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" stopColor="#ffbf47" />
-          <stop offset="0.45" stopColor="#ff6a3a" />
-          <stop offset="1" stopColor="#e2401f" />
-        </linearGradient>
-        <linearGradient id="hq-flame-core" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" stopColor="#fff3d6" />
-          <stop offset="1" stopColor="#ffbf47" />
+        <linearGradient id="hq-spider" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stopColor="#ff4655" />
+          <stop offset="1" stopColor="#e11f2f" />
         </linearGradient>
       </defs>
-      <path
-        fill="url(#hq-flame)"
-        d="M16 1.5c.9 5.6-1.8 8.6-4.6 11.7C8.9 16 7 18.6 7 22a9 9 0 0 0 18 0c0-3.4-1.9-6-4.4-8.8C17.8 10 15.1 7 16 1.5z"
-      />
-      <path
-        fill="url(#hq-flame-core)"
-        d="M16 13.5c.6 3-.9 4.6-2.4 6.2-1.2 1.3-2.1 2.6-2.1 4.3a4.5 4.5 0 0 0 9 0c0-1.7-.9-3-2.1-4.3-1.5-1.6-3-3.2-2.4-6.2z"
-      />
+      <g fill="url(#hq-spider)">
+        <SpiderMarkPaths />
+      </g>
     </svg>
   );
 }
@@ -131,14 +130,6 @@ export default function AppLayout({ children }) {
       if (saved) setOpen(new Set(saved));
     } catch { /* keep the default */ }
     setDev(devTabsOn());
-  }, []);
-
-  // First run: until the setup wizard has been completed, the shell hands off
-  // to /setup (which lives outside this layout — no sidebar until then).
-  useEffect(() => {
-    api.get('/os/setup').then((s) => {
-      if (!s.complete) window.location.replace('/setup');
-    }).catch(() => { /* server mid-boot — the next navigation retries */ });
   }, []);
 
   // React to the Settings toggle (same tab: custom event; other tabs: storage).
@@ -176,6 +167,12 @@ export default function AppLayout({ children }) {
   const onJarvis = pathname === '/jarvis';
   return (
     <div className="app">
+      {/* First child, and rendered on every route: the lock overlay covers the
+          whole shell. It returns null unless the server reports HQ as locked,
+          so it costs nothing when the lock is off or not enrolled. The real
+          enforcement is server-side (server.js 423s /api/* while locked) — this
+          is the way in, not the wall. */}
+      <LockScreen />
       <Embers />
       <CommandPalette />
       {/* Jarvis's hands on the screen: routes ui.navigate broadcasts (open_window). */}
@@ -188,8 +185,8 @@ export default function AppLayout({ children }) {
       <div className="ember-glow" aria-hidden="true" />
       <aside className="sidebar">
         <div className="brand">
-          <FlameLogo />
-          <span className="brand-word">HQ</span>
+          <SpiderLogo />
+          <span className="brand-word">HQ V1</span>
         </div>
         <nav>
           <Link href="/" className={'nav-item' + (pathname === '/' ? ' active' : '')}>
@@ -208,6 +205,7 @@ export default function AppLayout({ children }) {
                   aria-expanded={isOpen}
                 >
                   <span className={'chev' + (isOpen ? ' open' : '')}>▸</span>
+                  {g.pin && <PinBadge className="pin" size={14} color={g.pin.color} kind={g.pin.kind} />}
                   {g.label}
                 </button>
                 {isOpen && items.map((n) => (
@@ -237,10 +235,16 @@ export default function AppLayout({ children }) {
         <header className="topbar">
           {/* One-click jump to the Jarvis full-screen; hidden when already there. */}
           {!onJarvis && (
-            <Link href="/jarvis" className="jarvis-jump" title="Open Jarvis">
-              <span className="jj-diamond">◆</span> Jarvis
+            <Link href="/jarvis" className="jarvis-jump" title="Open Spidey">
+              <SpideyEyes size={13} /> Spidey
             </Link>
           )}
+          {/* Decorative center wordmark — the site's SPIDEY ◉◉ TRACKER plate. */}
+          <div className="tracker-wordmark" aria-hidden="true">
+            SPIDEY
+            <span className="tw-dots"><i /><i /></span>
+            TRACKER
+          </div>
           <QuickAdd />
           <MiniPlayer />
           <FullscreenButton />
@@ -248,6 +252,8 @@ export default function AppLayout({ children }) {
         </header>
         <div className="content">{children}</div>
       </main>
+      {/* The radar web decoration, centered behind the corner voice button. */}
+      <CornerWeb className="corner-web" size={110} />
 
       {/* Global autocomplete lists — attach via `list="dl-locations"` etc. */}
       <datalist id="dl-locations">

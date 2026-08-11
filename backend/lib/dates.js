@@ -41,4 +41,25 @@ export function addDays(str, n) {
   return dateStr(d);
 }
 
+/**
+ * The half-open UTC instant range covering a span of LOCAL days.
+ *
+ * `tasks.completed_at` is written with `new Date().toISOString()`, i.e. UTC,
+ * while every date the app reasons about ('YYYY-MM-DD' from `dateStr`) is
+ * LOCAL. Comparing `substr(completed_at, 1, 10)` against those local dates is
+ * therefore wrong by a day for anything completed after (24h − UTC offset)
+ * local: at UTC−4, a task ticked at 21:00 on the 9th is stored as 01:00Z on the
+ * 10th and counted on the wrong day at both ends of a week window.
+ *
+ * Returns `{ fromIso, toIso }` for `completed_at >= fromIso AND < toIso`.
+ * Explicit bounds rather than SQLite's `'localtime'` modifier so the result
+ * does not depend on the process's view of the timezone database.
+ */
+export function localDayRangeUtc(startYmd, endYmd = startYmd) {
+  const from = parseDate(startYmd); // local midnight, start of the first day
+  const to = parseDate(endYmd);
+  to.setDate(to.getDate() + 1); // local midnight after the last day
+  return { fromIso: from.toISOString(), toIso: to.toISOString() };
+}
+
 export { WEEKDAYS };

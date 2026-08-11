@@ -1,7 +1,7 @@
 // Headless voice-pipeline proof: the worker's own TTS synthesizes the wake
 // phrase + a question, and we feed that audio back through the mic path.
-// Passes when: wake word fires → VAD endpoints → whisper transcribes the
-// question → barge-in cuts speech. No mic, no speakers, no network needed.
+// Passes when: wake word fires → VAD endpoints → the STT (parakeet) transcribes
+// the question → barge-in cuts speech. No mic, no speakers, no network needed.
 //
 //   node backend/os/voice/loopback-test.mjs
 import { Worker } from 'node:worker_threads';
@@ -33,9 +33,24 @@ const worker = new Worker(new URL('./worker.js', import.meta.url), {
     listenWindowMs: 8000,
     kwsThreshold: cfg.kws_threshold,
     vadBargeIn: false,
+    vadSilenceMs: cfg.vad_silence_ms,
     sttThreads: 2,
+    // The TTS config was NOT passed here before, so the test spoke its wake
+    // phrase in kokoro's DEFAULT voice at the DEFAULT precision — not the
+    // configured one. It was proving the spotter hears a voice HQ never uses.
+    ttsEngine: cfg.tts_engine,
+    kokoroVoice: cfg.kokoro_voice,
+    kokoroDtype: cfg.kokoro_dtype,
+    wakeWord: cfg.wake_word,
+    wakePrerollMs: cfg.wake_preroll_ms ?? 350,
+    wakeSttVerify: false, // loopback proves the KWS path; the idle net has its own unit tests
+    wakeVerify: cfg.wake_verify !== false, // ...but the KWS path INCLUDES two-stage verification
   },
 });
+
+// A wake phrase that already opens with a lead-in ("hey ice") must not be
+// handed another one — "Hey hey ice" is not a wake, by design.
+const leadIn = /^(hey|ok|okay)\b/i.test(cfg.wake_word) ? '' : 'Hey ';
 
 const events = [];
 const waiters = [];
@@ -54,6 +69,12 @@ function waitForAny(types, timeoutMs = 60000) {
     const timer = setInterval(() => {
       if (Date.now() > deadline) {
         clearInterval(timer);
+        // MUST unregister on timeout: a waiter left behind stays subscribed
+        // and silently consumes (marks _consumed) the next matching event for
+        // an already-rejected promise — which made a retry loop report "no
+        // wake" while the worker was demonstrably waking.
+        const i = waiters.indexOf(w);
+        if (i !== -1) waiters.splice(i, 1);
         reject(new Error(`timeout waiting for ${types.join('|')}`));
       }
     }, 250);
@@ -126,19 +147,37 @@ try {
   // voice articulates the bare name fully; if the real-mic wake is too eager
   // or too deaf, tune [voice] kws_threshold. See RUNBOOK.
   console.log('[loopback] synthesizing test utterance…');
-  const utterance = await synthesize('Hey Jarvis, what is my next class today?');
+  const utterance = await synthesize(`${leadIn}${cfg.wake_word}, what is my next class today?`);
   console.log(`[loopback] ${(utterance.length / 16000).toFixed(1)}s of audio; feeding the mic path…`);
   worker.postMessage({ type: 'set-idle' });
 
+  // The spotter's verdict is FRAME-PHASE DEPENDENT — the same clip fires or
+  // doesn't depending on where the 80ms frame boundaries land relative to
+  // speech onset (measured ~85% of alignments at kws_threshold 0.05). A live
+  // mic picks that phase at random, so a single-shot assert here is a coin
+  // flip; the test retries a few alignments and reports how many fired.
+  const ALIGNMENTS = [1.2, 1.0, 1.25, 1.05, 1.15];
   const t0 = Date.now();
-  feed(silence(1.2)); // streaming KWS wants left-context (a real mic streams continuously)
-  feed(utterance);
-  feed(silence(1.5)); // trailing silence so the VAD endpoints
+  let wake = null;
+  let tried = 0;
+  for (const lead of ALIGNMENTS) {
+    tried++;
+    worker.postMessage({ type: 'set-idle' });
+    feed(silence(lead)); // streaming KWS wants left-context (a real mic streams continuously)
+    feed(utterance);
+    feed(silence(1.5));  // trailing silence so the VAD endpoints
+    try {
+      wake = await waitFor('wake', 6000);
+      break;
+    } catch { /* this alignment missed — try the next */ }
+  }
+  if (!wake) {
+    console.error(`[loopback] ❌ no wake across ${ALIGNMENTS.length} frame alignments`);
+    process.exit(1);
+  }
+  console.log(`[loopback] ✅ WAKE fired on "${cfg.wake_word}" (+${Date.now() - t0}ms, alignment ${tried}/${ALIGNMENTS.length})`);
 
-  const wake = await waitFor('wake', 30000);
-  console.log(`[loopback] ✅ WAKE fired on "jarvis" (+${Date.now() - t0}ms)`);
-
-  // The wake fires mid-sentence, so whisper captures the tail of the request
+  // The wake fires mid-sentence, so the STT captures the tail of the request
   // (a real pause after the name avoids this). We assert the pipeline heard
   // real words, not the exact phrase.
   const tr = await waitFor('transcript', 60000);
@@ -156,11 +195,21 @@ try {
     text: 'This is a rather long sentence that should be interrupted the moment you call my name again, sir.',
   });
   await waitFor('audio', 30000); // synthesis under way / queued to client
-  const wakeAudio = utterance.subarray(0, Math.floor(16000 * 1.4)); // the "Hey Jarvis" lead-in
+  const wakeAudio = utterance.subarray(0, Math.floor(16000 * 1.8)); // the wake phrase at the head of the clip
   const t1 = Date.now();
-  feed(silence(0.6));
-  feed(wakeAudio);
-  const stop = await waitFor('stop-audio', 20000);
+  // Barge-in rides the SPOTTER — the idle wake-net does not run while she is
+  // speaking — so it inherits the same frame-phase dependence as stage 1.
+  let stop = null;
+  for (const lead of [0.6, 0.65, 0.7, 0.75, 0.8]) {
+    feed(silence(lead));
+    feed(wakeAudio);
+    feed(silence(0.5)); // trailing context so the streaming KWS flushes the name
+    try { stop = await waitFor('stop-audio', 6000); break; } catch { /* try next alignment */ }
+  }
+  if (!stop) {
+    console.error('[loopback] ❌ barge-in never cut the speech across 5 alignments');
+    process.exit(1);
+  }
   if (stop.reason !== 'barge-in') {
     console.error(`[loopback] ❌ expected stop-audio reason "barge-in", got "${stop.reason}"`);
     process.exit(1);

@@ -8,10 +8,11 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { api } from '@/lib/api';
+import { money } from '@/lib/format';
 
 const SOURCE_COLORS = {
-  tasks: '#ff6a3a', classes: '#ffbf47', projects: '#b14aed', medical: '#ff7d9c',
-  budget: '#4ac6ed', habits: '#41d98c', events: '#ffab5e', manual: '#b28a7b',
+  tasks: '#ff4655', classes: '#96e0f7', projects: '#b14aed', medical: '#ff7d9c',
+  budget: '#4ac6ed', habits: '#41d98c', events: '#96e0f7', manual: '#b28a7b',
 };
 const srcColor = (s) => SOURCE_COLORS[s] || '#b28a7b';
 
@@ -36,7 +37,7 @@ function TrendChart({ period, data }) {
           <g key={d.period_start}>
             <rect
               x={x + bw * 0.12} y={H - PAD - h} width={bw * 0.76} height={h} rx="3"
-              fill={d.current ? 'url(#ins-grad)' : 'rgba(255,106,58,0.35)'}
+              fill={d.current ? 'url(#ins-grad)' : 'rgba(255,70,85,0.35)'}
               stroke={d.current ? 'var(--gold)' : 'none'} strokeWidth={d.current ? 1 : 0}
               strokeDasharray={d.current ? '4 3' : 'none'}
             >
@@ -50,8 +51,8 @@ function TrendChart({ period, data }) {
       })}
       <defs>
         <linearGradient id="ins-grad" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" stopColor="#ffbf47" />
-          <stop offset="1" stopColor="#ff6a3a" />
+          <stop offset="0" stopColor="#96e0f7" />
+          <stop offset="1" stopColor="#ff4655" />
         </linearGradient>
       </defs>
     </svg>
@@ -90,7 +91,91 @@ function SourceBreakdown({ bySource, total }) {
 
 const PACE_LABEL = { met: '✓ met', ahead: '▲ ahead', on_track: '● on track', behind: '▼ behind' };
 
+// ---- This week (was the standalone /review page) -------------------------
+// Folded in for v0.127.0. Insights and Weekly Review were both "look back at
+// your numbers", differing only in window — one a rolling 12 periods, one the
+// last 7 days. Two sidebar entries for that is one too many, so the review is
+// now a mode of this page rather than a destination of its own.
+function WeeklyReview() {
+  const [r, setR] = useState(null);
+  const [err, setErr] = useState(null);
+  useEffect(() => {
+    // Was a bare .then(): a failed fetch left the page on "Loading…" forever.
+    api.get('/review').then(setR).catch((e) => setErr(e.message));
+  }, []);
+  if (err) return <Card className="text-destructive border-destructive">Couldn’t load the review — {err}</Card>;
+  if (!r) return <Card className="text-muted-foreground">Loading…</Card>;
+
+  const budgetPct = r.spending.budgetTotal
+    ? Math.round((r.spending.monthSpent / r.spending.budgetTotal) * 100)
+    : null;
+
+  return (
+    <>
+      <p className="page-sub" style={{ marginBottom: 12 }}>{r.start} → {r.end}</p>
+      <div className="grid">
+        <Card>
+          <CardTitleEmber>Class attendance</CardTitleEmber>
+          <div className="big-stat">{r.attendance.rate == null ? '—' : r.attendance.rate + '%'}</div>
+          <p className="muted">
+            {r.attendance.attended} attended · {r.attendance.missed} missed · {r.attendance.pending} pending
+          </p>
+          {/* Appointments used to be folded into the number above, so a missed
+              dentist visit dented what reads as a coursework figure. */}
+          {r.appointments && (r.appointments.attended + r.appointments.missed + r.appointments.pending) > 0 && (
+            <p className="row-sub">
+              Appointments: {r.appointments.attended} kept · {r.appointments.missed} missed
+            </p>
+          )}
+        </Card>
+
+        <Card>
+          <CardTitleEmber>Spending</CardTitleEmber>
+          <div className="big-stat">{money(r.spending.weekSpent)}</div>
+          <p className="muted">this week</p>
+          {budgetPct == null ? (
+            <p className="muted" style={{ marginTop: 6 }}>
+              {money(r.spending.monthSpent)} this month · no budgets set
+            </p>
+          ) : (
+            <>
+              <Bar pct={budgetPct} className="mt-2.5" />
+              <p className="muted" style={{ marginTop: 6 }}>
+                {money(r.spending.monthSpent)} / {money(r.spending.budgetTotal)} this month ({budgetPct}%)
+              </p>
+            </>
+          )}
+        </Card>
+
+        <Card>
+          <CardTitleEmber>Tasks</CardTitleEmber>
+          <div className="big-stat">{r.tasks.completed}</div>
+          <p className="muted">completed this week</p>
+          {r.tasks.overdueOpen > 0 && <p className="row-sub overdue">{r.tasks.overdueOpen} still overdue</p>}
+        </Card>
+
+        <Card>
+          <CardTitleEmber>Habits held</CardTitleEmber>
+          {r.habits.length === 0 ? (
+            <p className="empty">No habits tracked — <Link href="/goals" className="inline-link">start one →</Link></p>
+          ) : (
+            <ul className="list">
+              {r.habits.map((h) => (
+                <li key={h.name} className="row">
+                  <span className="row-main"><span className="row-title">{h.name}</span></span>
+                  <span className="habit-score">{h.days}/7</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Card>
+      </div>
+    </>
+  );
+}
+
 export default function Insights() {
+  const [mode, setMode] = useState('trends'); // 'trends' | 'review'
   const [period, setPeriod] = useState('week');
   const [trend, setTrend] = useState([]);
   const [bd, setBd] = useState(null);
@@ -100,38 +185,54 @@ export default function Insights() {
   const [feedSrc, setFeedSrc] = useState('');
   const [feedPage, setFeedPage] = useState(0);
   const [projForm, setProjForm] = useState({ name: '' });
+  const [err, setErr] = useState(null);
   const PAGE = 50;
 
+  // Every one of these swallowed its error, so a failed fetch rendered as an
+  // empty chart / empty list — indistinguishable from genuinely having no data.
+  const fail = (e) => setErr(e.message);
+
   function loadPeriod() {
-    api.get(`/productivity/trends?period=${period}&limit=12`).then(setTrend).catch(() => {});
-    api.get(`/productivity/breakdown?period=${period}`).then(setBd).catch(() => {});
+    api.get(`/productivity/trends?period=${period}&limit=12`).then(setTrend).catch(fail);
+    api.get(`/productivity/breakdown?period=${period}`).then(setBd).catch(fail);
   }
-  function loadGoals() { api.get('/productivity/goals').then(setGoals).catch(() => {}); }
-  function loadProjects() { api.get('/productivity/projects').then(setProjects).catch(() => {}); }
+  function loadGoals() { api.get('/productivity/goals').then(setGoals).catch(fail); }
+  function loadProjects() { api.get('/productivity/projects').then(setProjects).catch(fail); }
   function loadFeed() {
     const q = new URLSearchParams({ limit: PAGE, offset: feedPage * PAGE });
     if (feedSrc) q.set('source', feedSrc);
-    api.get(`/productivity/events?${q}`).then(setFeed).catch(() => {});
+    api.get(`/productivity/events?${q}`).then(setFeed).catch(fail);
   }
 
   useEffect(loadPeriod, [period]);
   useEffect(() => { loadGoals(); loadProjects(); }, []);
   useEffect(loadFeed, [feedSrc, feedPage]);
 
+  // Bare awaits before this: a failed mutation threw into an unhandled
+  // rejection and the UI just never changed.
   async function addProject() {
     if (!projForm.name.trim()) return;
-    await api.post('/productivity/projects', { name: projForm.name.trim() });
-    setProjForm({ name: '' });
-    loadProjects(); loadFeed();
+    setErr(null);
+    try {
+      await api.post('/productivity/projects', { name: projForm.name.trim() });
+      setProjForm({ name: '' });
+      loadProjects(); loadFeed();
+    } catch (e) { fail(e); }
   }
   async function setProjectStatus(id, status) {
-    await api.patch(`/productivity/projects/${id}`, { status });
-    loadProjects(); loadFeed(); loadPeriod();
+    setErr(null);
+    try {
+      await api.patch(`/productivity/projects/${id}`, { status });
+      loadProjects(); loadFeed(); loadPeriod();
+    } catch (e) { fail(e); }
   }
   async function delProject(id) {
     if (!confirm('Delete this project? Its logged activity is removed from the score.')) return;
-    await api.del(`/productivity/projects/${id}`);
-    loadProjects(); loadFeed();
+    setErr(null);
+    try {
+      await api.del(`/productivity/projects/${id}`);
+      loadProjects(); loadFeed();
+    } catch (e) { fail(e); }
   }
 
   const pages = Math.max(1, Math.ceil(feed.total / PAGE));
@@ -144,19 +245,34 @@ export default function Insights() {
           <h1 className="page-title">Insights</h1>
           <p className="page-sub">Where your effort actually goes — auto-logged, nothing to enter</p>
         </div>
-        <div className="view-switch">
-          {['week', 'month', 'year'].map((p) => (
-            <button key={p} className={'vs-btn' + (period === p ? ' on' : '')} onClick={() => setPeriod(p)}>
-              {p[0].toUpperCase() + p.slice(1)}
-            </button>
-          ))}
+        <div className="att-actions">
+          <div className="view-switch">
+            <button className={'vs-btn' + (mode === 'trends' ? ' on' : '')} onClick={() => setMode('trends')}>Trends</button>
+            <button className={'vs-btn' + (mode === 'review' ? ' on' : '')} onClick={() => setMode('review')}>This week</button>
+          </div>
+          {mode === 'trends' && (
+            <div className="view-switch">
+              {['week', 'month', 'year'].map((p) => (
+                <button key={p} className={'vs-btn' + (period === p ? ' on' : '')} onClick={() => setPeriod(p)}>
+                  {p[0].toUpperCase() + p.slice(1)}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       </div>
+
+      {err && <div className="form-err">{err}</div>}
+
+      {mode === 'review' ? <WeeklyReview /> : (
+      <>
 
       {/* Score over time -------------------------------------------------- */}
       <Card>
         <CardTitleEmber>Score — last 12 {period}s</CardTitleEmber>
-        {trend.length ? <TrendChart period={period} data={trend} /> : <p className="empty">No data yet.</p>}
+        {trend.length ? <TrendChart period={period} data={trend} /> : (
+          <p className="empty">{err ? 'Couldn’t load the trend.' : 'No data yet.'}</p>
+        )}
       </Card>
 
       <div className="grid" style={{ marginTop: 16 }}>
@@ -296,6 +412,8 @@ export default function Insights() {
           </table>
         )}
       </Card>
+      </>
+      )}
     </section>
   );
 }

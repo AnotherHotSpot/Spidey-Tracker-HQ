@@ -79,6 +79,17 @@ function NewsSection() {
       ) : items.length === 0 ? (
         <p className="empty">No headlines right now — check your connection.</p>
       ) : (
+        <>
+        {/* Spidey Tracker marquee — headlines scroll the charcoal plate like the
+            site's bottom ticker. The track holds the list twice so the -50%
+            translate loops seamlessly; the full list below stays readable. */}
+        <div className="tracker-ticker" aria-hidden="true">
+          <span className="tt-track">
+            {[...items, ...items].map((n, i) => (
+              <span key={i}>{n.title}<span className="tt-sep">◆</span></span>
+            ))}
+          </span>
+        </div>
         <ul className="list news-list">
           {items.map((n) => (
             <li key={n.link} className="row news-row">
@@ -95,6 +106,7 @@ function NewsSection() {
             </li>
           ))}
         </ul>
+        </>
       )}
     </Card>
   );
@@ -190,6 +202,8 @@ function EmptyCTA({ label, to }) {
 export default function Today() {
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
+  // Separate from `error`: a failed ACTION must not replace the whole page.
+  const [actionError, setActionError] = useState(null);
   const [busy, setBusy] = useState(null);
   const router = useRouter();
   const nav = (to) => router.push(to);
@@ -204,6 +218,10 @@ export default function Today() {
     try {
       await api.post(`/attendance/${occId}`, { status });
       load();
+    } catch (e) {
+      // try/finally with no catch: a failed mark threw into an unhandled
+      // rejection and the row simply didn't change, with no explanation.
+      setActionError(e.message);
     } finally {
       setBusy(null);
     }
@@ -214,7 +232,7 @@ export default function Today() {
       await api.post(`/email/queue/${id}/${action}`, {});
       load();
     } catch (e) {
-      alert(e.message);
+      setActionError(e.message);
     } finally {
       setBusy(null);
     }
@@ -225,15 +243,21 @@ export default function Today() {
       `mailto:${encodeURIComponent(q.recipient || '')}` +
       `?subject=${encodeURIComponent(q.subject || '')}&body=${encodeURIComponent(q.body || '')}`;
     window.open(mailto);
-    api.post(`/email/queue/${q.id}/send`, {}).then(load).catch(() => {});
+    api.post(`/email/queue/${q.id}/send`, {}).then(load).catch((e) => setActionError(e.message));
   }
   async function toggleHabit(id) {
-    await api.post(`/habits/${id}/toggle`, {});
-    load();
+    setActionError(null);
+    try {
+      await api.post(`/habits/${id}/toggle`, {});
+      load();
+    } catch (e) {
+      setActionError(e.message);
+    }
   }
 
   if (error) return <Card className="text-destructive border-destructive">Failed to load: {error}</Card>;
   if (!data) return <Card className="text-muted-foreground">Loading…</Card>;
+  const actionErrorBanner = actionError ? <div className="form-err">{actionError}</div> : null;
 
   const prettyDate = new Date(data.date + 'T00:00').toLocaleDateString(undefined, {
     weekday: 'long', month: 'long', day: 'numeric',
@@ -265,13 +289,15 @@ export default function Today() {
         </div>
       </div>
 
+      {actionErrorBanner}
+
       {/* Quick actions ------------------------------------------------- */}
       <div className="quick-actions">
         <button className="qa-btn" onClick={() => nav('/calendar?add=1')}>＋ Appointment</button>
         <button className="qa-btn" onClick={() => nav('/tasks')}>＋ Task</button>
         <button className="qa-btn" onClick={() => nav('/classes?add=1')}>＋ Class</button>
         <button className="qa-btn" onClick={() => nav('/budget')}>＋ Transaction</button>
-        <button className="qa-btn" onClick={() => nav('/habits')}>＋ Habit</button>
+        <button className="qa-btn" onClick={() => nav('/goals')}>＋ Habit</button>
       </div>
 
       {data.nextMeeting && (
@@ -296,7 +322,7 @@ export default function Today() {
 
       {noData && (
         <Card className="welcome">
-          <CardTitleEmber>Welcome to HQ 🔥</CardTitleEmber>
+          <CardTitleEmber>Welcome to HQ V1 🔥</CardTitleEmber>
           <p>Your dashboard is empty. Add your first items with the buttons above,
             or type into the command bar up top — e.g. <code>dentist thursday 2pm</code>,{' '}
             <code>cs class MWF 10-11</code>, <code>spent 14 on lunch</code>.</p>
@@ -304,7 +330,10 @@ export default function Today() {
         </Card>
       )}
 
-      <div className="grid">
+      {/* today-masonry: cards pack upward in columns (legacy.css) so a short
+          card never leaves a row-band hole under itself — the user-pointed
+          "giant gap between the two tiles". Same cards, same 16px gutters. */}
+      <div className="grid today-masonry">
         <NewsSection />
         <ProductivityPulse />
         {/* Schedule ------------------------------------------------- */}
@@ -336,10 +365,10 @@ export default function Today() {
         {/* People: birthdays + reconnect nudges -------------------- */}
         {(data.birthdays?.length > 0 || data.reconnect?.length > 0) && (
           <Card>
-            <SectionTitle to="/people">People</SectionTitle>
+            <SectionTitle to="/osiris">People</SectionTitle>
             <ul className="list">
               {data.birthdays?.map((b) => (
-                <li key={'b' + b.id} className="row clickable" onClick={() => nav('/people')}>
+                <li key={'b' + b.id} className="row clickable" onClick={() => nav('/osiris')}>
                   <span className="row-main">
                     <span className="row-title">🎂 {b.name}</span>
                     <span className="row-sub">
@@ -349,7 +378,7 @@ export default function Today() {
                 </li>
               ))}
               {data.reconnect?.map((r) => (
-                <li key={'r' + r.id} className="row clickable" onClick={() => nav('/people')}>
+                <li key={'r' + r.id} className="row clickable" onClick={() => nav('/osiris')}>
                   <span className="row-main">
                     <span className="row-title">{r.name}</span>
                     <span className="row-sub">Haven't talked in {r.days} days — reach out?</span>

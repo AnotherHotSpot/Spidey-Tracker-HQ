@@ -411,8 +411,32 @@ test('the CCTV layer serves live video only', () => {
 });
 
 test('HQ layer order declares osiris last', () => {
-  // After `utilities`, reproducing the cascade the vendored components were
-  // written against (upstream their sheet was unlayered).
+  // After `utilities` (and after `tracker`, the Spidey Tracker pixel chrome),
+  // reproducing the cascade the vendored components were written against
+  // (upstream their sheet was unlayered).
+  //
+  // Asserted as ORDER rather than as one exact string: the list legitimately
+  // grows (`resume` joined it with the Reactive Resume port), and a guard that
+  // fails on every addition gets "fixed" by pasting in the new line, which
+  // teaches nobody anything. What actually matters is the relative order.
   const globals = readFileSync(path.join(HQ, 'app/globals.css'), 'utf8');
-  assert.match(globals, /@layer theme, base, legacy, components, utilities, osiris;/);
+  // Anchored to the start of a line: the file's header comment discusses
+  // "@layer utilities" in prose, and an unanchored match finds that first.
+  const decl = /^@layer ([^;]+);/m.exec(globals);
+  assert.ok(decl, 'app/globals.css must declare an explicit @layer order');
+  const layers = decl[1].split(',').map((s) => s.trim());
+
+  assert.equal(layers.at(-1), 'osiris', 'osiris must be the LAST layer');
+  for (const [before, after] of [
+    ['theme', 'base'], ['base', 'legacy'], ['legacy', 'components'],
+    ['components', 'utilities'], ['utilities', 'tracker'],
+  ]) {
+    assert.ok(
+      layers.indexOf(before) !== -1 && layers.indexOf(before) < layers.indexOf(after),
+      `@layer order broken: ${before} must come before ${after} (got ${layers.join(', ')})`,
+    );
+  }
+  // The résumé sheet has to outrank the tracker pixel skin, which restyles
+  // body/panels/buttons app-wide — otherwise the printed page inherits it.
+  assert.ok(layers.indexOf('resume') > layers.indexOf('tracker'), 'resume must come after tracker');
 });

@@ -45,5 +45,8 @@ echo "  Node $(node --version) OK"
 echo "  Installing dependencies (first run takes a few minutes)..."
 npm install --no-audit --no-fund
 
-echo "  Building and launching HQ — the setup wizard opens on first run."
+echo "  Setting up the local AI model (Ollama) — free, fully local..."
+node scripts/ollama-setup.mjs || echo "  (Local-model setup skipped; run 'npm run os:model' any time.)"
+
+echo "  Building and launching HQ..."
 npm run app

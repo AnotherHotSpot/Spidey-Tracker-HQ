@@ -150,6 +150,14 @@ export function startScheduler() {
   cron.schedule('7 0 * * *', dailyProductivity); // just after midnight
   setTimeout(tick, 4000); // catch-up shortly after boot
   setTimeout(dailyProductivity, 8000);
+  // Warm the world-news cache: the exact fetch the Today view makes on first
+  // paint, just moved earlier, so an early "what's going on in the world?" is
+  // answered from cache instead of waiting on four RSS feeds. No new network
+  // exception — same feeds, same cache, one fetch per launch.
+  setTimeout(() => {
+    import('./news.js').then((m) => m.getNews())
+      .catch((e) => console.warn('[scheduler] news prewarm failed:', e.message));
+  }, 6000);
   import('../os/jobs.js').then((m) => m.startOsJobs()).catch((e) =>
     console.warn('[scheduler] os jobs failed to start:', e.message));
   console.log('  scheduler running (reminders, attendance, productivity close)');
