@@ -142,8 +142,8 @@ const DEFAULTS = {
     conversation_window_ms: 11000,
     // How long the mic stays open after a reply that ENDS IN A QUESTION ("want
     // me to go deeper on any of those?"), even with conversation_mode off —
-    // otherwise she asks and immediately stops listening, so the answer needs
-    // the wake word. Bounded: only when she asked, capped per wake, and it
+    // otherwise HQ asks and immediately stops listening, so the answer needs
+    // the wake word. Bounded: only when it asked, capped per wake, and it
     // closes with a spoken stand-down instead of silence.
     follow_up_window_ms: 15000,
     // Cascade breaker: max consecutive conversation-mode turns per wake. A
@@ -163,7 +163,7 @@ const DEFAULTS = {
     // Two-stage wake: a keyword-spotter hit must be CONFIRMED by transcribing
     // the pre-roll buffer and finding the wake word at its start. The spotter
     // is acoustic-only ("ice" lives inside nice/price/advice/"I see"); this is
-    // what stops ambient media from waking her. ~100-200ms per hit, in memory.
+    // what stops ambient media from waking HQ. ~100-200ms per hit, in memory.
     wake_verify: true,
     vad_barge_in: false,      // barge in on any speech (needs good echo cancel)
     vad_silence_ms: 700,      // trailing silence (ms) that ends an utterance; lower = snappier, risks clipping slow speech
@@ -171,10 +171,17 @@ const DEFAULTS = {
     // TTS engine: 'kokoro' (Kokoro-82M via kokoro-js — higher quality, the
     // default) or 'piper' (sherpa-onnx, lighter/faster).
     tts_engine: 'kokoro',
-    // Kokoro voice. British English males: bm_george (default), bm_lewis,
-    // bm_daniel, bm_fable. Full list: kokoro-js VOICES / hf.co/hexgrad/Kokoro-82M.
-    kokoro_voice: 'bm_george',
-    kokoro_dtype: 'q8',       // q8 (default) | fp32 | fp16 | q4 — size/quality
+    // Kokoro voice. af_heart (default) is the one HQ is tuned for — warm US
+    // English, the best-sounding of the set on Spidey's cadence. Others:
+    // British males bm_george/bm_lewis/bm_daniel/bm_fable, US males am_puck/
+    // am_michael. Full list: kokoro-js VOICES / hf.co/hexgrad/Kokoro-82M.
+    kokoro_voice: 'af_heart',
+    // fp32 (default) is the full-quality model and is what makes the voice
+    // sound like a person instead of a phone tree. The quantized builds are
+    // smaller but flatter, and on CPU they are not reliably faster (measured:
+    // q8 and q4f16 both ran SLOWER than fp32 here). Drop to q8 only if the
+    // ~330MB download or the RAM is a problem.
+    kokoro_dtype: 'fp32',     // fp32 (default, best) | q8 | fp16 | q4
     // Piper fallback voice (when tts_engine = 'piper'), from the sherpa-onnx
     // tts-models release. Change it, run `npm run os:models`, restart HQ.
     tts_voice: 'en_GB-alan-medium',

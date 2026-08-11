@@ -6,7 +6,7 @@ shadcn/ui** frontend hosted by a custom Node server (`server.js` mounts Next),
 with an optional Electron desktop shell. The UI displays as "HQ V1"; code
 identifiers, `package.json`, and `data/hq.db` stay plain "HQ".
 
-The agent layer (**Ice**, code path `jarvis`) lives in `backend/os/` +
+The agent layer (**Spidey**, code path `jarvis`) lives in `backend/os/` +
 `components/{os,jarvis}/`. One SQLite file holds everything: `data/hq.db`.
 
 ## Invariants (violating these has caused real bugs)

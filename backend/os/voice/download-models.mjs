@@ -114,7 +114,8 @@ async function fetchOne(name, spec) {
 }
 
 // Kokoro-82M (kokoro-js) caches through transformers.js into data/os/models/hf.
-// Only fetched when tts_engine = "kokoro" (the default). ~90MB at q8.
+// Only fetched when tts_engine = "kokoro" (the default). ~330MB at the default
+// fp32 precision (~90MB if you drop kokoro_dtype to q8).
 export async function downloadKokoro() {
   const { getOsConfig } = await import('../config.js');
   const v = getOsConfig().voice;

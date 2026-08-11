@@ -147,7 +147,8 @@ root_dirs = []
 [voice]
 # false = no mic access, no listener thread, no models loaded — nothing.
 # To turn on: `npm run os:models` once (downloads the four local models,
-# ~300MB), set enabled = true, restart HQ, click the orb (bottom-right).
+# ~550MB at the default fp32 voice), set enabled = true, restart HQ, click the
+# orb (bottom-right).
 enabled = false
 # The wake phrase (any English words — encoded against the KWS model).
 # Measure any change with `node backend/os/voice/wake-gauntlet.mjs` — a short or
@@ -155,7 +156,7 @@ enabled = false
 wake_word = "hey spidey"
 # Spoken-reply style: "spidey" (composed AI with a dry wit, addresses you as
 # sir; "ice"/"jarvis" still accepted as aliases) or "none" (plain). The voice
-# itself is Kokoro bm_george (British English male) — see tts_engine below.
+# itself is Kokoro af_heart (warm US English) — see tts_engine below.
 persona = "spidey"
 # How long to wait for speech after the wake word / after a confirm readback.
 listen_window_ms = 8000
@@ -196,11 +197,17 @@ stt_threads = 2
 # or "piper" (sherpa-onnx, lighter/faster). After changing: `npm run os:models`
 # then restart HQ.
 tts_engine = "kokoro"
-# Kokoro voice. British English males: bm_george (default), bm_lewis, bm_daniel,
-# bm_fable. Full list: hf.co/hexgrad/Kokoro-82M. (US males start am_, etc.)
-kokoro_voice = "bm_george"
-# Kokoro model precision: q8 (default, ~90MB) | fp32 (best, ~330MB) | q4 (fast).
-kokoro_dtype = "q8"
+# Kokoro voice. af_heart (default) is the one HQ is tuned for — warm US English,
+# the best-sounding of the set on Spidey's cadence. Others: British males
+# bm_george, bm_lewis, bm_daniel, bm_fable; US males am_puck, am_michael.
+# Full list: hf.co/hexgrad/Kokoro-82M.
+kokoro_voice = "af_heart"
+# Kokoro model precision: fp32 (default, ~330MB) is the full-quality model and
+# is what makes the voice sound like a person instead of a phone tree. The
+# quantized builds are smaller but flatter, and on CPU they are not reliably
+# faster (measured: q8 and q4f16 both ran SLOWER than fp32). Drop to q8 (~90MB)
+# only if the download or the RAM is a problem.
+kokoro_dtype = "fp32"
 # Piper fallback voice (only when tts_engine = "piper"), from the sherpa-onnx
 # tts-models release (vits-piper-<tts_voice>.tar.bz2). Samples:
 # https://rhasspy.github.io/piper-samples/
