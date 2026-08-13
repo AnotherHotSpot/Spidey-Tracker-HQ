@@ -83,7 +83,10 @@ export async function reconcileUsage(day = addDays(dateStr(), -1)) {
 export function startOsJobs() {
   // Nightly brain distillation (learns from the day's events).
   import('./config.js').then(({ getOsConfig }) => {
-    const cfg = getOsConfig().brain;
+    const os = getOsConfig();
+    const cfg = os.brain;
+    // Distillation is a model call — nothing to schedule in lite mode.
+    if (os.agent.enabled === false) return;
     if (!cfg.enabled) return;
     cron.schedule(cfg.nightly, async () => {
       try {

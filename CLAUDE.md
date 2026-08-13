@@ -11,6 +11,27 @@ The agent layer (**Spidey**, code path `jarvis`) lives in `backend/os/` +
 
 ## Invariants (violating these has caused real bugs)
 
+- **HQ must run with no AI at all.** `[agent] enabled = false` (lite mode) is a
+  supported, installer-offered configuration, not a degraded one. Every path to
+  a model goes through `client.js`'s `assertAgentEnabled()` — keep it that way:
+  a new model call that skips it will reach a provider on an install that chose
+  not to have one. The UI mirrors the switch via `lib/agentmode.js`
+  (`GET /api/os/health` → `agent`); anything agent-shaped you add to the shell
+  hides behind it. `backend/test/lite-mode.test.js` pins the contract.
+- **The four AI npm packages are NOT in `dependencies`.** `@anthropic-ai/claude-agent-sdk`,
+  `kokoro-js`, `@huggingface/transformers` and `sherpa-onnx-node` are ~1 GB
+  together and live in `hqOptionalDependencies` (npm ignores that field),
+  fetched on demand by `npm run os:ai` / `npm run os:models` via
+  `scripts/ai-deps.mjs`. Do not "fix" this by moving them back, and do not use
+  `npm install --omit=optional` as a lite path — that also strips
+  `@next/swc-*`, `@tailwindcss/oxide-*` and `lightningcss-*`, and the build dies.
+  Consequence for code: **nothing may statically import them from a module Next
+  bundles.** The SDK is loaded through `loadSdk()` with a
+  `/* turbopackIgnore: true */` comment — without it Turbopack constant-folds
+  the specifier and fails the build on any install that lacks the package. The
+  other three are already confined to a worker thread or a child process; keep
+  them there. Verify a change with a real lite tree (install without them, then
+  `npm run build` and `npm test` — the suite must be green).
 - **The default brain is a local model.** `backend/os/llm/client.js` is the only
   file that imports `@anthropic-ai/claude-agent-sdk` (the Claude lane).
   `backend/os/llm/fallback.js` is the OpenAI-compatible lane (Ollama / OpenAI /

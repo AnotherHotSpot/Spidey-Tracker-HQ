@@ -6,7 +6,7 @@
 // truthful, and it is how Content Protocol gets turned back OFF. Enforced by
 // backend/test/mask-discipline.test.js.
 import { getOsConfig } from '@/backend/os/config';
-import { llmConfigured, billingMode } from '@/backend/os/llm/client';
+import { llmConfigured, billingMode, agentEnabled } from '@/backend/os/llm/client';
 // bridge, never voice/index.js — index.js spawns a Worker that Next's bundler
 // cannot resolve, which fails the build outright.
 import { voiceRunning } from '@/backend/os/voice/bridge';
@@ -19,6 +19,9 @@ export async function GET() {
   const cfg = getOsConfig();
   return jsonControlPlane({
     ok: true,
+    // The AI master switch. false = lite mode: the UI hides every agent
+    // surface (Spidey, the orb, Ask HQ) instead of offering things that refuse.
+    agent: agentEnabled(),
     llm: llmConfigured() ? 'configured' : 'missing_credentials',
     billing: billingMode(),
     model: cfg.agent.model,

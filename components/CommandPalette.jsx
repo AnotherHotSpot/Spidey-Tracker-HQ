@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
 import { useOsAgent } from '@/components/os/useOsAgent';
 import { devTabsOn } from '@/lib/devtabs';
+import { useAgentEnabled } from '@/lib/agentmode';
 import '@/components/os/os.css';
 
 // Labels people still type ("habits", "people") stay in the list even though
@@ -15,8 +16,13 @@ const NAV = [
   ['Tasks', '/tasks'], ['Budget', '/budget'],
   ['Progress · Goals & Habits', '/goals'], ['Insights · Weekly Review', '/insights'],
   ['Contacts · Spidey Map', '/osiris'],
-  ['Resume', '/resume'], ['Internships', '/internships'], ['Spidey', '/jarvis'],
+  ['Resume', '/resume'], ['Internships', '/internships'],
   ['Settings', '/settings'],
+];
+// Destinations that only exist when the AI is on (lite mode drops them, along
+// with the "Ask HQ" row — see useAgentEnabled below).
+const AI_NAV = [
+  ['Spidey', '/jarvis'],
 ];
 // Developer destinations only surface in the palette when the toggle is on.
 const DEV_NAV = [
@@ -37,6 +43,7 @@ export default function CommandPalette() {
   const inputRef = useRef(null);
   const logRef = useRef(null);
   const agent = useOsAgent();
+  const agentOn = useAgentEnabled();
 
   useEffect(() => {
     const onKey = (e) => {
@@ -78,7 +85,7 @@ export default function CommandPalette() {
     agent.send(text);
   }
 
-  const navItems = [...NAV, ...(devTabsOn() ? DEV_NAV : [])]
+  const navItems = [...NAV, ...(agentOn ? AI_NAV : []), ...(agentOn && devTabsOn() ? DEV_NAV : [])]
     .filter(([label]) => !q.trim() || label.toLowerCase().includes(q.toLowerCase()))
     .map(([label, to]) => ({ type: 'Go', label, run: () => go(to) }));
   const searchItems = [];
@@ -89,7 +96,7 @@ export default function CommandPalette() {
     results.tasks?.forEach((t) => searchItems.push({ type: 'Tasks', label: t.title, run: () => go('/tasks') }));
     results.transactions?.forEach((t) => searchItems.push({ type: 'Budget', label: `${t.category} · ${t.note || ''}`, run: () => go('/budget') }));
   }
-  const askItem = q.trim() ? [{ type: 'Ask HQ V1', label: `Ask HQ V1: “${q}”`, run: askAgent, ask: true }] : [];
+  const askItem = agentOn && q.trim() ? [{ type: 'Ask HQ V1', label: `Ask HQ V1: “${q}”`, run: askAgent, ask: true }] : [];
   const addItem = q.trim() ? [{ type: 'Add', label: `Add “${q}”`, run: doAdd, add: true }] : [];
   const items = agentMode ? [] : [...askItem, ...addItem, ...navItems, ...searchItems];
 
@@ -108,7 +115,9 @@ export default function CommandPalette() {
           <input
             ref={inputRef}
             value={q}
-            placeholder={agentMode ? 'talk to HQ V1…' : 'Search, jump, add, or Ask HQ V1…'}
+            placeholder={agentMode
+              ? 'talk to HQ V1…'
+              : (agentOn ? 'Search, jump, add, or Ask HQ V1…' : 'Search, jump, or add…')}
             disabled={agentMode && (agent.busy || agent.actions.length > 0)}
             onChange={(e) => { setQ(e.target.value); setSel(0); }}
             onKeyDown={onInputKey}
@@ -158,7 +167,9 @@ export default function CommandPalette() {
           </div>
         )}
         <div className="cmdk-hint">
-          {agentMode ? 'chatting with HQ V1 · esc close' : '↑↓ navigate · ↵ select · ✦ Ask HQ V1 · esc close'}
+          {agentMode
+            ? 'chatting with HQ V1 · esc close'
+            : `↑↓ navigate · ↵ select${agentOn ? ' · ✦ Ask HQ V1' : ''} · esc close`}
         </div>
       </div>
     </div>

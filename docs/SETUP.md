@@ -10,11 +10,58 @@ troubleshooting.
 | Software | Required? | Why |
 | --- | --- | --- |
 | Node.js 22.5+ (24 LTS recommended) | **Yes** | Runs everything — server, UI build, SQLite (built into Node). The one-line installer brings a private copy if you don't have one. |
-| [Ollama](https://ollama.com) | For the AI, by default | The free, local brain. `npm run os:model` installs it and pulls the model for you. Skip the AI entirely and HQ is a 100% offline dashboard. |
+| [Ollama](https://ollama.com) | For the AI, by default | The free, local brain. `npm run os:model` installs it and pulls the model for you. Skip the AI entirely and HQ is a 100% offline dashboard — see [Lite mode](#lite-mode-no-ai). |
 | A Claude / OpenAI / Gemini account | Only if you want a hosted brain | Optional alternatives to the local model — see [Choosing the brain](#choosing-the-brain). |
 | An Apple Developer account | Only for Apple Music | The Music tab's full library player. Embeds work without it. |
 
-Nothing else: no Python, no compilers, no database server, no Docker.
+Nothing else: no Python, no compilers, no database server, no Docker, no admin
+rights. Full disk/RAM figures per tier are in the
+[README's system requirements](../README.md#system-requirements); the short
+version is ~1.1 GB with no AI, ~9.2 GB with the local model, ~11 GB with voice.
+
+## Lite mode (no AI)
+
+HQ has one AI master switch, `[agent] enabled` in `config/os.toml`. With it off
+there is no agent, no voice, no nightly brain, no AI-assisted résumé/syllabus
+import and no map analyst — and, crucially, nothing *tries*: every model path
+checks that switch first and refuses cleanly, so no provider is ever contacted
+and no model is ever loaded. Everything else in HQ is untouched.
+
+The installers ask for this up front, so choosing lite means the ~8 GB of
+Ollama, model weights and AI packages is never downloaded in the first place.
+
+```bash
+npm run os:lite       # turn the AI off
+npm run os:lite-off   # turn it back on (you already have a brain)
+npm run os:model      # install the free local brain AND turn it back on
+```
+
+There is also an **Enable the AI** switch in Settings, which writes the same
+config key. Restart HQ after changing it. Your data is never involved either
+way — the switch only decides whether HQ has a brain, not what it remembers.
+
+### Why the AI packages aren't installed by default
+
+Four npm packages exist only to serve the AI, and together they are about half
+of `node_modules`:
+
+| Package | Size | Needed for |
+| --- | --- | --- |
+| `@anthropic-ai/claude-agent-sdk` | 250 MB | the Claude lane only |
+| `kokoro-js` | 375 MB | voice TTS |
+| `@huggingface/transformers` | 350 MB | vault embeddings, Kokoro's runtime |
+| `sherpa-onnx-node` | 40 MB | wake word, speech-to-text, VAD |
+
+None is needed to run HQ, and none is needed for the *default* agent either —
+the shipped brain is a local Ollama reached over plain `fetch`. So they live in
+`hqOptionalDependencies` in `package.json` (a field npm ignores) and are fetched
+on demand by `npm run os:ai` and `npm run os:models`. Every install is ~1 GB
+smaller for it.
+
+If you update HQ by re-running the installer, it calls
+`node scripts/ai-deps.mjs ensure` afterwards, which puts back exactly the
+packages your machine is configured for — so a working voice setup survives an
+update. `npm run os:ai-check` lists what's present.
 
 ## The local AI model (default)
 
@@ -113,16 +160,24 @@ isn't configured.
 ## Voice
 
 Voice is fully local — wake word, speech-to-text, and text-to-speech all run on
-your machine; raw audio never touches disk and never leaves the machine. The
-speech models are a one-time download:
+your machine; raw audio never touches disk and never leaves the machine. One
+command fetches everything it needs, once:
 
 ```bash
-npm run os:models        # note the plural — voice models, not the LLM
+npm run os:models        # note the plural — voice packages + models, not the LLM
 ```
+
+That's ~1.8 GB in two parts: the three speech npm packages (~765 MB) and the
+four models (~1.06 GB — Parakeet STT 633 MB, Kokoro TTS 330 MB, Piper 77 MB,
+wake word 20 MB). Both steps are idempotent, so re-running skips what's there.
 
 Then set `[voice] enabled = true` in `config/os.toml` and relaunch. Click the
 mic orb to arm it; say the wake word to interrupt mid-sentence. Mutations are
 read back for a spoken yes/no (silence cancels, never confirms).
+
+Voice needs the agent: with `[agent] enabled = false` the listener does not
+start at all, and HQ says so at boot rather than loading a gigabyte of models
+to reach something that would refuse.
 
 ## Your name, weather, and other profile bits
 
@@ -143,6 +198,15 @@ relaunch.
 Ollama is running (`ollama list` should succeed). If you switched to a cloud
 provider, check that the key is in `.env` and the `[llm.fallback] provider`
 matches it.
+
+**Spidey, voice and the OS tabs are missing from the sidebar** — this install is
+in lite mode. HQ prints `posture: LITE` at boot and `/api/os/health` reports
+`"agent": false`. Run `npm run os:model`, or turn on **Enable the AI** in
+Settings, and restart.
+
+**"needs the @anthropic-ai/claude-agent-sdk package"** — you have a Claude login
+but not the SDK, which isn't installed by default. Run `npm run os:ai`. Or
+ignore it and stay on the local lane — Ollama needs no SDK.
 
 **`ollama pull` is slow / failed** — it's a multi-GB download; check your
 connection and re-run `npm run os:model` (it resumes and skips finished layers).

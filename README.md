@@ -9,11 +9,14 @@ accounts, no telemetry.**
 The AI (**Spidey**) works out of the box on a local model via
 [Ollama](https://ollama.com) — nothing leaves your machine, no API key, no
 bill. Prefer Claude, OpenAI, or Gemini? Attach any of them in one step
-(see [Choosing the brain](#choosing-the-brain)).
+(see [Choosing the brain](#choosing-the-brain)). Don't want an AI at all?
+[Lite mode](#lite-mode--hq-without-the-ai) leaves it out entirely — same app,
+~8 GB less, and you can add it later.
 
 ## Install — one line, that's it
 
-Nothing to pre-install: no Git, no Node.js, no questions to answer.
+Nothing to pre-install: no Git, no Node.js. The installer asks **one** question —
+with or without the AI (see [Lite mode](#lite-mode--hq-without-the-ai)).
 
 **macOS / Linux** — paste into a terminal:
 ```bash
@@ -27,26 +30,70 @@ irm https://raw.githubusercontent.com/AnotherHotSpot/Spidey-Tracker-HQ/main/inst
 
 The installer:
 
-1. downloads HQ into a single folder (`~/HQ`, or `%USERPROFILE%\HQ` on Windows);
-2. brings along a private copy of Node.js if your machine doesn't have a
+1. asks **full or lite** — the AI included, or not at all;
+2. downloads HQ into a single folder (`~/HQ`, or `%USERPROFILE%\HQ` on Windows);
+3. brings along a private copy of Node.js if your machine doesn't have a
    new-enough one (no admin rights — it lives inside the HQ folder and touches
    nothing else);
-3. installs dependencies and builds the app;
-4. **sets up the free local AI**: installs [Ollama](https://ollama.com) if
-   needed, starts it, and downloads the model sized to your RAM;
-5. makes a double-clickable launcher (an **HQ** app in `~/Applications` on
+4. installs dependencies and builds the app;
+5. **full mode only — sets up the free local AI**: installs
+   [Ollama](https://ollama.com) if needed, starts it, and downloads the model
+   sized to your RAM;
+6. makes a double-clickable launcher (an **HQ** app in `~/Applications` on
    macOS, an **HQ** shortcut on your Desktop on Windows, an app-menu entry on
    Linux) and opens HQ.
+
+Skip the question with `HQ_MODE=lite` / `HQ_MODE=full` (`$env:HQ_MODE` on
+Windows) set beforehand.
 
 Re-running the same line later **updates** HQ in place — your data and settings
 are never touched (they live in gitignored files: `data/hq.db`, `.env`,
 `config/os.toml`). To uninstall, delete the HQ folder and the launcher; nothing
 else on the machine was changed.
 
-### Manual / developer setup
+## System requirements
 
 The only hard requirement is **Node.js 22.5+** (24 LTS recommended — HQ uses the
-built-in `node:sqlite`; no Python, no C/C++ build tools, no database server):
+built-in `node:sqlite`). No Python, no compilers, no database server, no Docker,
+no admin rights. Everything else scales with how much AI you want, and each tier
+is opt-in — you are never charged disk or RAM for a feature you didn't turn on.
+
+| | Lite (no AI) | + Local AI | + Voice |
+| --- | --- | --- | --- |
+| **Disk** | **~1.1 GB** | **~9.2 GB** | **~11 GB** |
+| **RAM to run** | ~400 MB | 8 GB machine min, 16 GB comfortable | ~1.5 GB more, models resident |
+| **CPU** | any 64-bit x64/arm64 | 4+ cores | 4+ cores (2 are pinned to speech) |
+| **GPU** | not used | optional, speeds up replies | not used |
+| **Network** | install only | install only | install only |
+
+Measured on Windows 11 / Node 24, and roughly the same on macOS and Linux:
+
+| What | Size | Notes |
+| --- | --- | --- |
+| HQ source | 5 MB | |
+| `node_modules` | 1,040 MB | Next.js, React, MapLibre, Electron. No AI packages. |
+| Production build (`.next`) | 54 MB | |
+| Your database | 1–20 MB | one SQLite file; ~13 MB after a year of real use |
+| **Lite total** | **~1.1 GB** | ↑ everything above — this is a complete HQ |
+| Ollama runtime | 2.8 GB | full mode only |
+| `granite4.1:8b` model | 5.3 GB | auto-picked at 12 GB+ RAM |
+| `llama3.2:3b` model | 2.0 GB | auto-picked under 12 GB RAM |
+| Claude Agent SDK | 250 MB | only if you attach Claude (`npm run os:ai`) |
+| Voice models | 1.06 GB | Parakeet STT 633 MB, Kokoro TTS 330 MB, Piper 77 MB, wake word 20 MB |
+| Voice npm packages | 765 MB | `kokoro-js`, `@huggingface/transformers`, `sherpa-onnx-node` + ONNX runtimes |
+
+Notes worth knowing before you pick a tier:
+
+- **RAM is the real constraint on the AI, not disk.** An 8B model wants ~8 GB
+  free while it answers. `npm run os:model` reads your total RAM and picks
+  `granite4.1:8b` at 12 GB+ or `llama3.2:3b` below — so it fits either way, but
+  under 8 GB total the AI will feel slow and lite mode is the better trade.
+- **Lite mode runs fine on 4 GB.** It's a Node server and a SQLite file.
+- Hosted brains (Claude / OpenAI / Gemini) move the RAM cost off your machine
+  entirely — with one attached, HQ's own footprint stays at the lite figures.
+- HQ binds `127.0.0.1`, so nothing is reachable from other devices by default.
+
+### Manual / developer setup
 
 ```bash
 git clone https://github.com/AnotherHotSpot/Spidey-Tracker-HQ.git hq
@@ -54,14 +101,47 @@ cd hq
 ./setup.sh          # Windows: powershell -ExecutionPolicy Bypass -File setup.ps1
 ```
 
-`setup.sh` checks Node, installs dependencies, sets up the local AI model, then
-builds and opens the app. Or do it by hand:
+`setup.sh` checks Node, asks full or lite, installs dependencies, sets up the
+local AI model, then builds and opens the app. Or do it by hand:
 
 ```bash
 npm install
 npm run os:model    # install Ollama + pull the local model (free, offline)
 npm run app         # build the frontend + open the desktop window
 ```
+
+Skip step two for a lite tree — `npm run os:lite` turns the AI off, and
+`npm run os:model` turns it back on whenever you want it.
+
+## Lite mode — HQ without the AI
+
+Answer **2** at the installer (or run `npm run os:lite` any time) and HQ runs
+with no AI at all: **~8 GB less on disk, no Ollama on your machine, and not one
+model download.**
+
+What you keep: everything else. Today, Calendar, Classes, Tasks, Budget,
+Progress, Goals, Habits, Insights, Résumé, Internships, Spidey Map, Music,
+quick-add, notifications, the lock screen, export/import. None of it ever needed
+a model, so none of it is degraded — the AI parts are simply not there.
+
+What goes: the ◆ Spidey agent, voice, the nightly brain, AI-assisted résumé and
+syllabus import (manual entry and the plain parsers still work), and the map's
+AI analyst. The sidebar, the command palette and Settings hide those surfaces
+rather than offering things that would only apologise.
+
+Under the hood it is one switch — `[agent] enabled = false` in
+`config/os.toml` — checked at the single point every model path goes through.
+Nothing tries a provider, so nothing can accidentally reach one.
+
+**It is fully reversible.** One command, no reinstall, data untouched:
+
+```bash
+npm run os:model
+```
+
+That installs the free local brain and flips the switch back on. Already have a
+brain (Ollama, a Claude login, an API key)? Just turn on **Enable the AI** in
+Settings, or run `npm run os:lite-off`, and restart HQ.
 
 ## The AI agent
 
@@ -81,8 +161,9 @@ hosted one whenever you want. All of this is one block in `config/os.toml`
 
 | Brain | Cost | Setup |
 | --- | --- | --- |
-| **Ollama (default)** | Free, fully local | `npm run os:model` — installs Ollama and pulls a model sized to your RAM (`granite4.1:8b` on 12 GB+, `llama3.2:3b` under). Ships enabled; nothing else to do. |
-| **Claude** | Your Claude plan, or pay-as-you-go | Install [Claude Code](https://claude.com/claude-code) and run `claude` once to log in — HQ picks it up automatically and it **takes priority**. Or set `[llm] prefer = "api"` and put `ANTHROPIC_API_KEY` in `.env`. |
+| **None (lite)** | Free | `npm run os:lite`. No agent, no downloads. See [Lite mode](#lite-mode--hq-without-the-ai). |
+| **Ollama (default)** | Free, fully local | `npm run os:model` — installs Ollama and pulls a model sized to your RAM (`granite4.1:8b` on 12 GB+, `llama3.2:3b` under). Ships enabled; nothing else to do. Needs no npm packages. |
+| **Claude** | Your Claude plan, or pay-as-you-go | `npm run os:ai` (fetches the 250 MB Agent SDK, which isn't installed by default), then install [Claude Code](https://claude.com/claude-code) and run `claude` once to log in — HQ picks it up automatically and it **takes priority**. Or set `[llm] prefer = "api"` and put `ANTHROPIC_API_KEY` in `.env`. |
 | **OpenAI** | Pay-as-you-go | In `config/os.toml`: `[llm.fallback] provider = "openai"`, `mode = "force"`. Put `OPENAI_API_KEY` in `.env`. |
 | **Gemini** | Pay-as-you-go | `[llm.fallback] provider = "gemini"`, `mode = "force"`. Put `GEMINI_API_KEY` in `.env`. |
 | **Anything OpenAI-compatible** | Varies | `provider = "custom"` + `base_url` (LM Studio, llama.cpp, vLLM, …). |
@@ -97,9 +178,10 @@ way, the same tools, confirmation gates, and usage ledger apply. Full details:
 
 Always-listening, **fully local** voice: wake word → speech-to-text → agent →
 text-to-speech, all on your machine (raw mic audio is processed in memory and
-never written to disk). One extra download of the local speech models:
-`npm run os:models` (note the plural). Then enable `[voice]` in `config/os.toml`
-and click the mic orb.
+never written to disk). One extra step fetches everything voice needs —
+`npm run os:models` (note the plural) pulls the three speech packages and the
+four models, ~1.8 GB in total, none of it installed until you ask. Then enable
+`[voice]` in `config/os.toml` and click the mic orb.
 
 ### Day-to-day commands
 
@@ -108,8 +190,11 @@ npm run app          # build the frontend + open the native desktop window
 npm run app:dev      # open without rebuilding (faster relaunch)
 npm run dev          # dev server with live reload (http://localhost:8787)
 npm test             # backend test suite
-npm run os:model     # install/refresh the local Ollama model
-npm run os:models    # download the local voice models
+npm run os:model     # install/refresh the local Ollama model (also un-lites HQ)
+npm run os:models    # fetch the voice packages + models
+npm run os:ai        # fetch the Claude Agent SDK (only for the Claude lane)
+npm run os:lite      # turn the AI off entirely
+npm run os:lite-off  # turn it back on (no download — you already have a brain)
 npm run seed         # load fictional sample data (no-op if data exists)
 npm run reset        # wipe all data
 ```
@@ -131,7 +216,7 @@ npm run reset        # wipe all data
 | **Music** | Optional Apple Music library player plus pinned Apple Music / Spotify embeds and a persistent mini-player across tabs. |
 | **◆ Spidey** (`/jarvis`) | The agent on a comic-book stage: halftone panel, action lines that flare with its voice. Speak or type; it runs the same kernel, so it does everything HQ can. |
 | **Lock screen** | An optional local passcode lock over the whole app (server-enforced), for when you step away. Off until you enroll one. |
-| **Settings** | Your name, weather location/unit, email templates, data export/import (JSON), calendar `.ics` export, theme, and every agent/voice knob the config file exposes. |
+| **Settings** | Your name, weather location/unit, email templates, data export/import (JSON), calendar `.ics` export, theme, the **AI on/off** switch, and every agent/voice knob the config file exposes. |
 
 ### Quick-add
 
@@ -198,6 +283,8 @@ hq/
     os/                  the agent layer (llm lanes, tools, voice, vault, brain)
   scripts/
     ollama-setup.mjs     `npm run os:model` — the free local brain
+    ai-deps.mjs          the on-demand AI packages (`os:ai`, `os:models`)
+    lite-mode.mjs        `npm run os:lite` — the AI master switch
   config/os.toml.example the reference config (copy to config/os.toml)
   docs/                  SETUP, and os/{ARCHITECTURE,RUNBOOK,THREAT_MODEL}
 ```

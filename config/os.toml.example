@@ -66,6 +66,19 @@ model = "granite4.1:8b"
 # expertise = true
 
 [agent]
+# THE AI MASTER SWITCH. false = "lite mode": HQ runs with no AI whatsoever.
+#
+# No agent, no voice, no nightly brain, no AI-assisted résumé/syllabus import,
+# no OSIRIS analyst — every model path refuses up front instead of reaching for
+# a provider, and the UI hides the agent surfaces rather than offering things
+# that would only apologise. Nothing else changes: calendar, classes, tasks,
+# budget, habits, résumé, internships and the map never needed a model.
+#
+# This is what the installers' "lite" answer sets. To go back:
+#   npm run os:model     installs the free local brain AND flips this to true
+#   npm run os:lite-off  just flips this to true (you already have a brain)
+# or use the AI switch in Settings. Restart HQ after changing it.
+enabled = true
 # Model for interactive agent turns. See config/pricing.toml (Phase 2) for rates.
 model = "claude-opus-4-8"
 # Cheaper model background jobs downgrade to at the daily soft cap (Phase 2).

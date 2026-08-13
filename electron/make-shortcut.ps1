@@ -2,7 +2,7 @@
 # (via the hidden VBS launcher) and uses the ember icon.
 #
 # Points at the Electron shell (electron\HQ.vbs) by default. Pass -WebView for a
-# shortcut to the lightweight WebView2 shell (shell\HQ.vbs → shell\webview.mjs).
+# shortcut to the lightweight WebView2 shell (shell\HQ.vbs -> shell\webview.mjs).
 param([switch]$WebView)
 $ErrorActionPreference = 'Stop'
 

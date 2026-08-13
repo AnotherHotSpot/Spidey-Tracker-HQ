@@ -3,26 +3,68 @@
 #
 #   /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/AnotherHotSpot/Spidey-Tracker-HQ/main/install.sh)"
 #
-# No Git, no Node, no questions. Downloads HQ into ~/HQ, brings along a
-# private copy of Node.js if the machine doesn't have a new-enough one
-# (no Homebrew, no sudo — it lives inside ~/HQ/.node and touches nothing
-# else), installs dependencies, builds, creates a double-clickable app
-# (HQ.app in ~/Applications on macOS, a menu entry on Linux), and opens HQ.
-# Safe to re-run any time: it updates the code in place and never touches
-# your data (data/, .env).
+# No Git, no Node. Downloads HQ into ~/HQ, brings along a private copy of
+# Node.js if the machine doesn't have a new-enough one (no Homebrew, no sudo —
+# it lives inside ~/HQ/.node and touches nothing else), installs dependencies,
+# builds, creates a double-clickable app (HQ.app in ~/Applications on macOS, a
+# menu entry on Linux), and opens HQ. Safe to re-run any time: it updates the
+# code in place and never touches your data (data/, .env, config/os.toml).
 #
+# ONE question: full or lite.
+#   full  the AI included — installs Ollama and pulls a local model (~5 GB).
+#   lite  no AI at all. HQ itself is identical; Spidey, voice and the brain are
+#         simply not there. ~5 GB less to download, no Ollama on your machine.
+#         Reversible any time with `npm run os:model` inside the HQ folder.
+#
+# Set HQ_MODE=lite or HQ_MODE=full beforehand to skip the question (unattended
+# installs get 'full' if it is unset and there is no terminal to prompt on).
 # Override the install location with:  HQ_DIR=/some/path bash install.sh
 set -euo pipefail
 
 REPO="AnotherHotSpot/Spidey-Tracker-HQ"
 BRANCH="main"
 HQ_DIR="${HQ_DIR:-$HOME/HQ}"
+HQ_MODE="${HQ_MODE:-}"
 MIN_MAJOR=22
 MIN_MINOR=5
 
 echo ""
 echo "  HQ installer"
 echo "  ------------"
+
+# ------------------------------------------------------------------- mode --
+# Asked BEFORE anything is downloaded, so choosing lite actually saves the
+# download rather than deleting it afterwards.
+#
+# stdin is the SCRIPT ITSELF under `bash -c "$(curl ...)"`, so `read` here would
+# consume nothing and return instantly. /dev/tty is the user's actual terminal —
+# the only readable handle in that pipeline. When there is no tty (CI, a
+# provisioning script) the documented default applies without hanging.
+if [ "$HQ_MODE" != "lite" ] && [ "$HQ_MODE" != "full" ]; then
+  if [ -r /dev/tty ]; then
+    echo ""
+    echo "  Include the AI assistant?"
+    echo "    [1] Yes - full install. Spidey, voice and the brain, running on a"
+    echo "        free local model. Installs Ollama and pulls ~5 GB. (default)"
+    echo "    [2] No  - lite install. Everything else in HQ, no AI: calendar,"
+    echo "        classes, tasks, budget, habits, resume, internships, the map."
+    echo "        Nothing extra downloaded. You can add the AI later."
+    echo ""
+    printf "  Choice [1/2]: "
+    read -r answer </dev/tty || answer=""
+    case "$answer" in
+      2*) HQ_MODE="lite" ;;
+      *)  HQ_MODE="full" ;;
+    esac
+  else
+    HQ_MODE="full"
+  fi
+fi
+if [ "$HQ_MODE" = "lite" ]; then
+  echo "  Mode: lite (no AI)"
+else
+  echo "  Mode: full (with AI)"
+fi
 
 # If this script is being run from inside a git clone (./install.sh) rather
 # than piped from curl, install THAT checkout in place — no re-download.
@@ -98,16 +140,29 @@ npm install --no-audit --no-fund --loglevel=error
 echo "  Building HQ..."
 npm run build
 
-# ------------------------------------------------------------- local model --
-# HQ ships with a FREE, FULLY LOCAL brain: Ollama. This installs it (brew on
-# macOS, the official script on Linux) if needed, starts the server, and pulls
-# the model sized to this machine's RAM — so the AI agent works out of the box
-# with no account and nothing leaving the machine. Best effort and non-fatal:
-# HQ still opens if it's skipped, and `npm run os:model` re-runs it any time.
-# Prefer Claude/OpenAI/Gemini? A Claude Code login is picked up automatically;
-# other providers are one edit in config/os.toml (see docs/SETUP.md).
-echo "  Setting up the local AI model (Ollama)..."
-node scripts/ollama-setup.mjs || echo "  (Local-model setup skipped; run 'npm run os:model' any time.)"
+if [ "$HQ_MODE" = "lite" ]; then
+  # ----------------------------------------------------------------- lite --
+  # Write [agent] enabled = false, HQ's AI master switch: no agent, no voice,
+  # no brain, no model ever contacted, and the UI hides the agent surfaces
+  # instead of offering things that would refuse.
+  echo "  Lite mode: skipping Ollama and the AI packages."
+  node scripts/lite-mode.mjs on
+else
+  # ----------------------------------------------------------- local model --
+  # HQ's free, FULLY LOCAL brain: Ollama. This installs it (brew on macOS, the
+  # official script on Linux) if needed, starts the server, and pulls the model
+  # sized to this machine's RAM — so the AI agent works out of the box with no
+  # account and nothing leaving the machine. Best effort and non-fatal: HQ still
+  # opens if it's skipped, and `npm run os:model` re-runs it any time. Prefer
+  # Claude/OpenAI/Gemini? A Claude Code login is picked up automatically; other
+  # providers are one edit in config/os.toml (see docs/SETUP.md).
+  echo "  Setting up the local AI model (Ollama)..."
+  node scripts/ollama-setup.mjs || echo "  (Local-model setup skipped; run 'npm run os:model' any time.)"
+  # Re-copying the repo replaced package.json, so a working voice or Claude
+  # setup would have been pruned by the npm install above. Put back exactly what
+  # this machine is configured for. No-op on a first install.
+  node scripts/ai-deps.mjs ensure || echo "  (Optional AI packages skipped.)"
+fi
 
 # ---------------------------------------------------------------- launcher --
 # A tiny wrapper script both launchers share. GUI-launched apps get a minimal
@@ -179,6 +234,12 @@ DESKTOP
   (nohup "$HQ_DIR/.launcher/hq" >/dev/null 2>&1 &)
 fi
 
-echo "  The AI agent runs on a free local model; add Claude/OpenAI/Gemini any"
-echo "  time (see docs/SETUP.md). Set your name and more in Settings."
+if [ "$HQ_MODE" = "lite" ]; then
+  echo "  Running without the AI. Want it later? Open a terminal in $HQ_DIR"
+  echo "  and run: npm run os:model"
+else
+  echo "  The AI agent runs on a free local model; add Claude/OpenAI/Gemini any"
+  echo "  time (see docs/SETUP.md)."
+fi
+echo "  Set your name and more in Settings."
 echo ""

@@ -24,6 +24,7 @@ import { PinBadge, SpideyEyes, CornerWeb } from '@/components/TrackerPins';
 import { SpiderMarkPaths } from '@/components/spiderMark';
 import { api } from '@/lib/api';
 import { devTabsOn } from '@/lib/devtabs';
+import { useAgentEnabled } from '@/lib/agentmode';
 
 // Nav is grouped so the sidebar stays scannable as HQ grows. Groups collapse;
 // the group holding the current page opens automatically.
@@ -59,7 +60,10 @@ const NAV_GROUPS = [
     ],
   },
   {
-    id: 'os', label: 'OS', pin: { color: 'red', kind: 'spider' },
+    // The whole group is AI: hidden outright on a lite install (see `ai: true`
+    // and useAgentEnabled below) rather than left in the sidebar pointing at
+    // pages that can only apologise.
+    id: 'os', label: 'OS', ai: true, pin: { color: 'red', kind: 'spider' },
     items: [
       { to: '/jarvis', label: '◆ Spidey' },
       { to: '/os/fetchers', label: 'Spidey Settings' },
@@ -95,6 +99,9 @@ const groupFor = (path) =>
 
 const visibleItems = (items, dev) => items.filter((i) => !i.dev || dev);
 
+// Groups (and, later, items) marked `ai` disappear when HQ runs without an AI.
+const visibleGroups = (agent) => NAV_GROUPS.filter((g) => !g.ai || agent);
+
 // The HQ spider — the chest-emblem mark of the Spider-Man overhaul; the same
 // art (components/spiderMark.jsx) drives the favicon, voice emblem, pin
 // badges and Spidey Map header.
@@ -122,6 +129,9 @@ export default function AppLayout({ children }) {
   // the old code fell back to, then hydrate from storage on mount.
   const [open, setOpen] = useState(() => new Set(['schedule']));
   const [dev, setDev] = useState(false);
+  // false on a lite install — no agent, so no OS group, no Spidey jump, no
+  // ambient orb, no morning brief, no voice navigator.
+  const agentOn = useAgentEnabled();
 
   useEffect(() => {
     try {
@@ -175,12 +185,12 @@ export default function AppLayout({ children }) {
       <Embers />
       <CommandPalette />
       {/* Jarvis's hands on the screen: routes ui.navigate broadcasts (open_window). */}
-      <OsNavigator />
+      {agentOn && <OsNavigator />}
       {/* Protocol chrome (content banner, study pill, all-ears chip) shows on every page. */}
       <ProtocolBar />
       {/* Jarvis full-screen has its own mic + face; hide the ambient orb/brief there. */}
-      {!onJarvis && <VoiceOrb />}
-      {!onJarvis && <MorningBrief />}
+      {agentOn && !onJarvis && <VoiceOrb />}
+      {agentOn && !onJarvis && <MorningBrief />}
       <div className="ember-glow" aria-hidden="true" />
       <aside className="sidebar">
         <div className="brand">
@@ -191,7 +201,7 @@ export default function AppLayout({ children }) {
           <Link href="/" className={'nav-item' + (pathname === '/' ? ' active' : '')}>
             Today
           </Link>
-          {NAV_GROUPS.map((g) => {
+          {visibleGroups(agentOn).map((g) => {
             const items = visibleItems(g.items, dev);
             if (!items.length) return null; // whole group hidden (all items dev-only)
             const isOpen = open.has(g.id);
@@ -233,7 +243,7 @@ export default function AppLayout({ children }) {
       <main className="main">
         <header className="topbar">
           {/* One-click jump to the Jarvis full-screen; hidden when already there. */}
-          {!onJarvis && (
+          {agentOn && !onJarvis && (
             <Link href="/jarvis" className="jarvis-jump" title="Open Spidey">
               <SpideyEyes size={13} /> Spidey
             </Link>

@@ -107,8 +107,12 @@ function hasModel(bin, model) {
   });
 }
 
-// Point HQ's fallback lane at exactly what we pulled. The example ships with
-// model = "granite4.1:8b"; only the smaller pick needs an override written.
+// Point HQ's fallback lane at exactly what we pulled, and — because running
+// this command IS the request for an AI — clear lite mode if it was set. That
+// makes `npm run os:model` the single command that takes a lite install to a
+// working agent, with nothing to edit by hand.
+// The example ships with model = "granite4.1:8b"; only the smaller pick needs
+// an override written.
 function recordModel(model) {
   const cfg = path.join(ROOT, 'config', 'os.toml');
   const example = path.join(ROOT, 'config', 'os.toml.example');
@@ -120,6 +124,13 @@ function recordModel(model) {
       toml = toml.replace(/^\s*#?\s*model\s*=.*$/m, `model = "${model}"`);
     } else {
       toml = toml.replace(/(\[llm\.fallback\][^\[]*)/, `$1model = "${model}"\n`);
+    }
+    // Scoped to the [agent] block so it can never hit [llm.fallback] enabled,
+    // [voice] enabled, or any other section's identically-named key.
+    const agent = toml.match(/(^|\n)\[agent\]\r?\n([\s\S]*?)(?=\n\[|$)/);
+    if (agent && /^\s*enabled\s*=\s*false/m.test(agent[2])) {
+      toml = toml.replace(agent[0], agent[0].replace(/^\s*enabled\s*=\s*false.*$/m, 'enabled = true'));
+      say('Lite mode cleared — [agent] enabled = true. Restart HQ to see Spidey.');
     }
     writeFileSync(cfg, toml, 'utf8');
     say(`Recorded model "${model}" in config/os.toml.`);

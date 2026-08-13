@@ -1,6 +1,6 @@
 {
   "name": "hq",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "private": true,
   "type": "module",
   "description": "HQ — local-first single-user life manager (classes, calendar, budget, tasks, habits, attendance, résumé) with an optional local-AI voice agent",
@@ -13,7 +13,12 @@
     "test": "node --no-warnings=ExperimentalWarning --test \"backend/test/*.test.js\"",
     "backfill": "node --no-warnings=ExperimentalWarning backend/backfill-activity.js",
     "os:model": "node scripts/ollama-setup.mjs",
-    "os:models": "node backend/os/voice/download-models.mjs",
+    "os:models": "node scripts/ai-deps.mjs voice && node backend/os/voice/download-models.mjs",
+    "os:ai": "node scripts/ai-deps.mjs claude",
+    "os:lite": "node scripts/lite-mode.mjs on",
+    "os:lite-off": "node scripts/lite-mode.mjs off",
+    "os:ai-ensure": "node scripts/ai-deps.mjs ensure",
+    "os:ai-check": "node scripts/ai-deps.mjs check",
     "os:voice-test": "node backend/os/voice/loopback-test.mjs",
     "os:knowledge": "node --no-warnings=ExperimentalWarning scripts/knowledge-pack.mjs",
     "seed:reset": "node --no-warnings=ExperimentalWarning backend/seed.js --reset",
@@ -31,7 +36,6 @@
     "os:face-model": "node scripts/face-model.mjs"
   },
   "dependencies": {
-    "@anthropic-ai/claude-agent-sdk": "^0.3.209",
     "@fontsource/bitcount-prop-single": "^5.3.0",
     "@fontsource/eb-garamond": "^5.3.0",
     "@fontsource/ibm-plex-sans": "^5.3.0",
@@ -42,7 +46,6 @@
     "@fontsource/roboto-condensed": "^5.3.0",
     "@fontsource/source-sans-3": "^5.3.0",
     "@fontsource/vt323": "^5.3.0",
-    "@huggingface/transformers": "^4.2.0",
     "@mediapipe/tasks-vision": "^1.0.1",
     "@phosphor-icons/web": "^2.1.2",
     "@xterm/addon-fit": "^0.11.0",
@@ -55,7 +58,6 @@
     "google-libphonenumber": "^3.2.46",
     "gray-matter": "^4.0.3",
     "hls.js": "^1.6.16",
-    "kokoro-js": "^1.2.1",
     "lucide-react": "^1.24.0",
     "mammoth": "^1.12.0",
     "maplibre-gl": "5.24.0",
@@ -71,13 +73,22 @@
     "react-map-gl": "^8.1.2",
     "rss-parser": "^3.13.0",
     "satellite.js": "^7.1.0",
-    "sherpa-onnx-node": "^1.13.4",
     "smol-toml": "^1.7.0",
     "sqlite-vec": "^0.1.9",
     "tailwind-merge": "^3.6.0",
     "three": "^0.185.1",
     "ws": "^8.21.0",
     "zod": "^4.4.3"
+  },
+  "hqOptionalDependencies": {
+    "claude": [
+      "@anthropic-ai/claude-agent-sdk@^0.3.209"
+    ],
+    "voice": [
+      "kokoro-js@^1.2.1",
+      "@huggingface/transformers@^4.2.0",
+      "sherpa-onnx-node@^1.13.4"
+    ]
   },
   "devDependencies": {
     "@gltf-transform/core": "^4.4.2",

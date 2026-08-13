@@ -171,6 +171,13 @@ server.listen(PORT, HOST, () => {
     const c = getOsConfig();
     const sys = c.agent.system;
     const scoutSandboxed = c.agent.scout?.os_sandbox !== false;
+    // Lite mode is a whole posture of its own — say so plainly rather than
+    // printing a row of "off"s that look like a misconfiguration.
+    if (c.agent.enabled === false) {
+      console.log('  posture: LITE — the AI is off ([agent] enabled = false). No agent, no voice, no brain.');
+      console.log('           Turn it on in Spidey Settings, or run `npm run os:model` for the free local brain.\n');
+      return;
+    }
     console.log(
       `  posture: voice ${c.voice.enabled ? 'on' : 'off'} · web ${c.agent.web.enabled ? 'on' : 'off'}` +
         (c.agent.web.enabled ? ` (scout sandbox ${scoutSandboxed ? 'ON' : 'off'})` : '') +

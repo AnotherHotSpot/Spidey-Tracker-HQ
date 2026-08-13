@@ -722,7 +722,15 @@ function cancelPending(reason) {
 }
 
 export function startVoice(server) {
-  const cfg = getOsConfig().voice;
+  const os = getOsConfig();
+  const cfg = os.voice;
+  // Lite mode ([agent] enabled = false) turns the whole AI off, and voice is
+  // only ever a way to reach the agent — starting the listener would burn a
+  // worker thread and ~550 MB of models to reach something that refuses.
+  if (os.agent.enabled === false) {
+    if (cfg.enabled) console.warn('  [os/voice] voice.enabled but the AI is off ([agent] enabled = false) — voice stays off.');
+    return null;
+  }
   if (!cfg.enabled) return null;
   if (!modelsPresent()) {
     console.warn('  [os/voice] voice.enabled but models are missing — run `npm run os:models`. Voice stays off.');

@@ -20,6 +20,20 @@ const tomlPath = process.env.HQ_OS_CONFIG || path.join(root, 'config', 'os.toml'
 
 const DEFAULTS = {
   agent: {
+    // THE MASTER SWITCH for everything AI in HQ ("lite mode" when false).
+    //
+    // false = no agent, no voice, no brain distillation, no AI-assisted import,
+    // no OSIRIS analyst — every model path refuses up front with a clean
+    // LlmUnavailableError instead of reaching for a provider, and the UI hides
+    // the agent surfaces entirely. The rest of HQ (calendar, classes, tasks,
+    // budget, habits, résumé, internships, the map) is untouched: none of it
+    // has ever needed a model.
+    //
+    // This is what the lite install path sets, and it is what makes the AI npm
+    // packages genuinely optional — nothing imports them when it is off. Flip
+    // it back on (here, in Spidey Settings, or by running `npm run os:model`)
+    // any time.
+    enabled: true,
     // Default model for interactive (chat) turns — fast. Build Mode swaps it.
     model: 'claude-sonnet-5',
     // Model used while Build Mode is active ("Activate Build Protocol").
@@ -318,6 +332,10 @@ export function isAutoTool(name) {
 // `danger` marks the ones the route makes the caller confirm before ARMING
 // (arbitrary command execution).
 export const EDITABLE = {
+  // The AI master switch. Safe to expose: turning it OFF can only ever remove
+  // capability, and turning it back ON is inert until a brain is reachable —
+  // llmConfigured() still has to find Ollama, a Claude login, or a key.
+  'agent.enabled':            { type: 'boolean', section: 'agent',        key: 'enabled' },
   'agent.web.enabled':        { type: 'boolean', section: 'agent.web',    key: 'enabled' },
   'agent.scout.os_sandbox':   { type: 'boolean', section: 'agent.scout',  key: 'os_sandbox' },
   'agent.system.enabled':     { type: 'boolean', section: 'agent.system', key: 'enabled' },
@@ -339,6 +357,8 @@ export const EDITABLE = {
 export function getEditableConfig() {
   const c = config;
   return {
+    // The master switch, first because everything below it is moot when it is off.
+    agent: { enabled: c.agent.enabled !== false },
     web: {
       enabled: c.agent.web.enabled,
       max_uses_per_turn: c.agent.web.max_uses_per_turn,

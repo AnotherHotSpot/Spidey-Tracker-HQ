@@ -1,11 +1,11 @@
 # Auto-restart HQ's Electron app after Claude edits its source. Launched
-# (detached) by a Claude Code Stop hook when the dirty marker is present — see
+# (detached) by a Claude Code Stop hook when the dirty marker is present - see
 # the eye-root .claude/settings.json. Design guarantees:
-#   - BUILD-FIRST: a failed build leaves the running app untouched (no downtime).
-#   - TARGETED: only kills Electron whose exe lives under THIS repo's
+#  - BUILD-FIRST: a failed build leaves the running app untouched (no downtime).
+#  - TARGETED: only kills Electron whose exe lives under THIS repo's
 #     node_modules (VS Code/Slack/etc. run as differently-named processes and are
 #     never touched).
-#   - LOCKED: concurrent restarts are skipped.
+#  - LOCKED: concurrent restarts are skipped.
 #   Manual use:
 #     powershell -NoProfile -File scripts\restart-app.ps1
 #     powershell -NoProfile -File scripts\restart-app.ps1 -DryRun   # report only
@@ -39,22 +39,22 @@ if (-not (Test-Path $marker)) { exit 0 }              # nothing changed this bat
 # leaves the work still pending and the next run retries it.
 
 if ((Test-Path $lock) -and ((New-TimeSpan -Start (Get-Item $lock).LastWriteTime -End (Get-Date)).TotalMinutes -lt 5)) {
-  Note 'another restart already in progress — skip'; exit 0
+  Note 'another restart already in progress - skip'; exit 0
 }
 Set-Content -Path $lock -Value $PID -Encoding ascii
 
 try {
-  # BUILD FIRST — backend code is bundled into the Next build, so a rebuild is
+  # BUILD FIRST - backend code is bundled into the Next build, so a rebuild is
   # required for changes to take effect; and a broken build must not kill the app.
-  Note 'HQ changed — building…'
+  Note 'HQ changed - building...'
   Push-Location $root
   & npm.cmd run build *> $null
   $ok = ($LASTEXITCODE -eq 0)
   Pop-Location
-  if (-not $ok) { Note 'BUILD FAILED — app untouched; marker kept so the next run retries.'; exit 1 }
+  if (-not $ok) { Note 'BUILD FAILED - app untouched; marker kept so the next run retries.'; exit 1 }
   # Only now is the batch genuinely handled.
   Remove-Item $marker -Force -ErrorAction SilentlyContinue
-  Note 'build ok — swapping the app'
+  Note 'build ok - swapping the app'
 
   # Kill HQ's Electron (its tree, which includes the spawned server child), then
   # anything still holding the port.

@@ -20,14 +20,21 @@
 // HQ's tools are exposed to the model as an in-process MCP server, and every
 // tool call is permission-gated through the caller's canUseTool (the kernel's
 // confirmation flow). Built-in Claude Code tools are disabled outright.
-import {
-  query,
-  tool,
-  createSdkMcpServer,
-  SYSTEM_PROMPT_DYNAMIC_BOUNDARY,
-} from '@anthropic-ai/claude-agent-sdk';
+//
+// The SDK is loaded LAZILY (see loadSdk below) rather than imported at the top.
+// Two reasons, both load-bearing:
+//   • It is an optionalDependency — a lite install (`npm install --omit=optional`)
+//     leaves it out entirely, ~250 MB saved, and HQ must still boot and serve
+//     every non-AI page. A static import would crash the whole server on a
+//     missing package.
+//   • Even on a full install it is ~250 MB of code that a user running on
+//     Ollama, or with [agent] enabled = false, never executes. Nothing should
+//     pay to parse it until a Claude turn actually happens.
+// Every SDK symbol below is reached through the accessors, never bound at
+// module scope, so this file's exports stay importable with the package absent.
 import { z } from 'zod';
 import { existsSync, readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse as parseToml } from 'smol-toml';
@@ -54,6 +61,103 @@ export class LlmUnavailableError extends Error {
   }
 }
 
+// ---- the lazily-loaded Agent SDK -------------------------------------------
+
+const SDK_SPEC = '@anthropic-ai/claude-agent-sdk';
+
+let sdkModule = null;   // the resolved namespace once loaded
+let sdkLoading = null;  // in-flight import, so concurrent turns share one load
+let sdkPresent = null;  // tri-state cache for the synchronous presence probe
+
+const LITE_HINT =
+  `The Claude lane needs the ${SDK_SPEC} package, which this install skipped ` +
+  '(lite mode). Add it with `npm run os:ai`, or run the agent on a free local ' +
+  'model instead with `npm run os:model` — the Ollama/OpenAI/Gemini lane needs no SDK.';
+
+/**
+ * Is the SDK package installed? Synchronous, so the health route and the lane
+ * chooser can answer without awaiting an import.
+ *
+ * Two resolvers because this module is evaluated in two graphs: plain Node
+ * (server.js) where import.meta.url is the real file, and Next's server bundle
+ * where it is a chunk under .next/. The cwd-based resolver covers the second —
+ * HQ's server always runs from the project root.
+ */
+export function claudeSdkInstalled() {
+  if (sdkPresent !== null) return sdkPresent;
+  for (const from of [import.meta.url, path.join(process.cwd(), 'index.js')]) {
+    try {
+      createRequire(from).resolve(SDK_SPEC);
+      sdkPresent = true;
+      return true;
+    } catch { /* try the next resolution base */ }
+  }
+  sdkPresent = false;
+  return false;
+}
+
+/**
+ * Load the SDK (once). Throws LlmUnavailableError when it isn't installed.
+ *
+ * turbopackIgnore is REQUIRED, not decoration. Next bundles this file into the
+ * /api routes, and Turbopack constant-folds SDK_SPEC and tries to resolve the
+ * package at BUILD time — so without the comment `npm run build` dies with
+ * "Module not found: Can't resolve '@anthropic-ai/claude-agent-sdk'" on any
+ * install that doesn't have it, which is the exact case this whole mechanism
+ * exists to support. The comment makes it a plain runtime import that Node
+ * resolves from the project's node_modules. (webpackIgnore covers the webpack
+ * path for the same reason.) Verified by building with the package removed.
+ */
+async function loadSdk() {
+  if (sdkModule) return sdkModule;
+  if (!sdkLoading) {
+    sdkLoading = import(/* webpackIgnore: true */ /* turbopackIgnore: true */ SDK_SPEC).then(
+      (m) => { sdkModule = m; sdkPresent = true; return m; },
+      (e) => {
+        sdkLoading = null;
+        sdkPresent = false;
+        throw new LlmUnavailableError(`${LITE_HINT} (import failed: ${e.message})`);
+      }
+    );
+  }
+  return sdkLoading;
+}
+
+/** The loaded namespace, or a clean error. Only call after awaiting loadSdk(). */
+function sdk() {
+  if (!sdkModule) throw new LlmUnavailableError(LITE_HINT);
+  return sdkModule;
+}
+
+// Thin stand-ins for the symbols the rest of the file used to import directly,
+// so the call sites below read exactly as they did before.
+const query = (...args) => sdk().query(...args);
+const tool = (...args) => sdk().tool(...args);
+const createSdkMcpServer = (...args) => sdk().createSdkMcpServer(...args);
+const dynamicBoundary = () => sdk().SYSTEM_PROMPT_DYNAMIC_BOUNDARY;
+
+// ---- the AI master switch --------------------------------------------------
+
+/**
+ * Is HQ's AI turned on at all? `[agent] enabled = false` in config/os.toml is
+ * lite mode: no agent, no voice, no brain, no AI-assisted import, no OSIRIS
+ * analyst. Checked at the top of every entry point below so a disabled install
+ * refuses in one place with one message, instead of failing deeper down with a
+ * confusing "no credentials" error it can't act on.
+ */
+export function agentEnabled() {
+  return getOsConfig().agent.enabled !== false;
+}
+
+const LITE_MODE_MESSAGE =
+  'HQ is running in lite mode — the AI is turned off ([agent] enabled = false in ' +
+  'config/os.toml). Turn it on in Spidey Settings, or run `npm run os:model` to ' +
+  'install the free local brain and switch it on for you.';
+
+function assertAgentEnabled() {
+  if (!agentEnabled()) throw new LlmUnavailableError(LITE_MODE_MESSAGE);
+}
+
 // ---- credentials ---------------------------------------------------------
 
 function claudeLoginPresent() {
@@ -63,14 +167,20 @@ function claudeLoginPresent() {
 
 // The Claude lane specifically — checkCreds() gates on this, so a configured
 // fallback never masks a missing Claude login from the failover logic.
+// Credentials alone aren't enough: a lite install has no SDK to spend them
+// with, and saying "configured" there would stop mode = "auto" from handing
+// the turn to the local lane that CAN run it.
 function claudeConfigured() {
+  if (!claudeSdkInstalled()) return false;
   const prefer = getOsConfig().llm.prefer;
   if (prefer === 'api') return Boolean(process.env.ANTHROPIC_API_KEY);
   return claudeLoginPresent() || Boolean(process.env.ANTHROPIC_API_KEY);
 }
 
 // "Can HQ reach ANY model?" — what the health route and the OSIRIS panels ask.
+// The master switch wins over both lanes: lite mode reaches nothing on purpose.
 export function llmConfigured() {
+  if (!agentEnabled()) return false;
   return claudeConfigured() || fallbackConfigured();
 }
 
@@ -79,6 +189,8 @@ export function billingMode() {
 }
 
 function checkCreds() {
+  assertAgentEnabled();
+  if (!claudeSdkInstalled()) throw new LlmUnavailableError(LITE_HINT);
   if (claudeConfigured()) return;
   throw new LlmUnavailableError(
     billingMode() === 'api'
@@ -351,6 +463,7 @@ function shouldFailover(e, abortController) {
  * unavailable; off/unconfigured is the classic single-lane behavior.
  */
 export async function runAgentTurn(args) {
+  assertAgentEnabled();
   const mode = fallbackMode();
   if (mode === 'force') return runFallbackTurn(args);
   try {
@@ -388,6 +501,7 @@ async function runClaudeAgentTurn({
 }) {
   const cfg = getOsConfig();
   checkCreds();
+  await loadSdk(); // optionalDependency — resolved here, not at import time
   const usedModel = model || cfg.agent.model;
   const started = Date.now();
   const toolCalls = [];
@@ -410,7 +524,7 @@ async function runClaudeAgentTurn({
         maxTurns: maxTurns || cfg.agent.max_tool_turns,
         // Blocks before the boundary get global cache scope (stable prefix);
         // the volatile block after it changes every turn without breaking it.
-        systemPrompt: [systemStable, SYSTEM_PROMPT_DYNAMIC_BOUNDARY, systemVolatile],
+        systemPrompt: [systemStable, dynamicBoundary(), systemVolatile],
         resume: resume || undefined,
         cwd: root,
         settingSources: [], // no CLAUDE.md / user settings bleed into HQ/OS
@@ -573,10 +687,15 @@ function makeInputStream() {
 }
 
 class WarmClaudeSession {
-  constructor({ sessionTag, canUseTool, queryImpl = query }) {
+  constructor({ sessionTag, canUseTool, queryImpl = null }) {
     this.sessionTag = sessionTag;
     this.canUseTool = canUseTool;
-    this._query = queryImpl;
+    // An injected transport (backend/test/warm-session.test.js drives the whole
+    // class through a fake query) is by definition not the Claude SDK: it needs
+    // no credentials, no package, and no MCP server built with SDK helpers.
+    // Recording that is what lets the suite run on an install with no SDK.
+    this._injected = Boolean(queryImpl);
+    this._query = queryImpl || query;
     this.q = null;
     this.input = null;
     this.stableKey = null;    // the stable block this child was built with
@@ -615,7 +734,9 @@ class WarmClaudeSession {
         systemPrompt: stable, // dynamic context rides the user message instead
         cwd: root,
         settingSources: [],
-        mcpServers: { [HQ_SERVER]: buildHqServer(this.sessionTag, () => this.currentTurn) },
+        // buildHqServer() calls SDK helpers; an injected transport has no SDK
+        // to call them with, and no use for the result.
+        mcpServers: this._injected ? {} : { [HQ_SERVER]: buildHqServer(this.sessionTag, () => this.currentTurn) },
         allowedTools: allowedToolNames(),
         disallowedTools: [
           'Bash', 'BashOutput', 'KillShell', 'Read', 'Write', 'Edit', 'NotebookEdit',
@@ -749,7 +870,10 @@ class WarmClaudeSession {
    * when the turn was interrupted.
    */
   async runTurn({ userText, dynamicContext, systemStable, model, effort, purpose = 'chat', onText, onToolStart, trace }) {
-    checkCreds();
+    if (!this._injected) {
+      checkCreds();
+      await loadSdk(); // _create() below reaches into the SDK synchronously
+    }
     const usedModel = model || getOsConfig().agent.model;
     if (this.busy) throw new WarmSessionError('warm session is already running a turn');
     if (this._idleTimer) { clearTimeout(this._idleTimer); this._idleTimer = null; }
@@ -799,6 +923,10 @@ class WarmClaudeSession {
    */
   prewarm({ systemStable, model, effort }) {
     if (this.busy) return;
+    // Purely an optimization, and _create() needs the SDK already resolved.
+    // Nothing to prewarm in lite mode, or before the first real turn has
+    // loaded the package — that turn will boot the child itself.
+    if (!agentEnabled() || (!sdkModule && !this._injected)) return;
     const usedModel = model || getOsConfig().agent.model;
     if (
       !this.dead && this.q && this.stableKey === systemStable &&
@@ -900,6 +1028,7 @@ const FORGE_SYSTEM =
  * failover on unavailability. The fallback one-shot is equally tool-free.
  */
 export async function runOneShot(args) {
+  assertAgentEnabled();
   const mode = fallbackMode();
   if (mode === 'force') return runFallbackOneShot(args);
   try {
@@ -916,6 +1045,7 @@ export async function runOneShot(args) {
 async function runClaudeOneShot({ prompt, system, sessionTag, purpose = 'osiris', model: modelOverride = null }) {
   const cfg = getOsConfig();
   checkCreds();
+  await loadSdk();
   const model = modelOverride || cfg.agent.model;
   const started = Date.now();
   let result = null;
@@ -970,6 +1100,7 @@ async function runClaudeOneShot({ prompt, system, sessionTag, purpose = 'osiris'
 export async function runForgeTurn({ prompt, sessionTag, canUseTool, onText }) {
   const cfg = getOsConfig();
   checkCreds();
+  await loadSdk();
   const model = cfg.agent.build_model || cfg.agent.model;
   const started = Date.now();
   let result = null;
@@ -1039,6 +1170,7 @@ export async function runForgeTurn({ prompt, sessionTag, canUseTool, onText }) {
 export async function runScoutTurn({ prompt, sessionTag, canUseTool }) {
   const cfg = getOsConfig();
   checkCreds();
+  await loadSdk();
   // Use the main model — the Scout needs reliable tool discipline (it must
   // actually browse, not answer from memory), and research is occasional.
   const model = cfg.agent.web.scout_model || cfg.agent.model;

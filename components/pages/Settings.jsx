@@ -29,6 +29,22 @@ export default function Settings() {
     setHandsFree(handsFreeOn());
   }, []);
   const [voiceHealth, setVoiceHealth] = useState(null);
+  // The AI master switch, mirrored here (not only in Spidey Settings) because
+  // Spidey Settings lives in the OS group — which lite mode hides. Without a
+  // control on this page a lite install has no way back to the AI in the UI.
+  const [aiOn, setAiOn] = useState(null); // null until /os/config answers
+
+  async function toggleAi(on) {
+    const before = aiOn;
+    setAiOn(on); // optimistic: the switch should feel instant
+    try {
+      await api.patch('/os/config', { path: 'agent.enabled', value: on });
+      setMsg(on ? 'AI on — reload to see Spidey.' : 'AI off — reload to hide it.');
+    } catch (e) {
+      setAiOn(before);
+      setMsg(`Could not save — ${e.message}`);
+    }
+  }
 
   function toggleDev(on) {
     setDev(on);
@@ -51,6 +67,7 @@ export default function Settings() {
       setWeatherUnit((s.weather_unit || 'f').toLowerCase() === 'c' ? 'c' : 'f');
     }).catch((e) => setLoadErr(e.message));
     api.get('/os/health').then(setVoiceHealth).catch(() => {});
+    api.get('/os/config').then((c) => setAiOn(c?.agent?.enabled !== false)).catch(() => {});
   }, []);
 
   // Both said "Saved." unconditionally — including when the save had failed.
@@ -119,31 +136,56 @@ export default function Settings() {
         </Card>
 
         <Card>
-          <CardTitleEmber>Voice</CardTitleEmber>
+          <CardTitleEmber>AI</CardTitleEmber>
           <label className="field" style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-            <input type="checkbox" checked={handsFree} onChange={(e) => toggleHandsFree(e.target.checked)} style={{ width: 'auto' }} disabled={voiceHealth && !voiceHealth.voice} />
-            <span>Hands-free — always listen for “{voiceHealth?.wake_word || 'Spidey'}”</span>
+            <input
+              type="checkbox"
+              checked={aiOn !== false}
+              disabled={aiOn === null}
+              onChange={(e) => toggleAi(e.target.checked)}
+              style={{ width: 'auto' }}
+            />
+            <span>Enable the AI (Spidey, voice, the brain)</span>
           </label>
           <p className="muted" style={{ marginTop: 6, fontSize: 12.5 }}>
-            {voiceHealth && !voiceHealth.voice
-              ? 'Voice is off in config/os.toml — enable it there first.'
-              : 'When on, the mic arms automatically on every load, so you never click — just say her name. The first time in a browser may ask for microphone permission once; after that it’s automatic. Click the floating head any time to mute.'}
+            {aiOn === false
+              ? 'Lite mode: HQ runs with no AI at all. Everything else — calendar, classes, tasks, budget, habits, résumé, internships, the map — works exactly the same. Turn this on once you have a brain installed (`npm run os:model` sets up the free local one).'
+              : 'Off turns the whole AI off: no agent, no voice, no nightly brain, no AI-assisted import or map analyst. Nothing else in HQ changes, and no model is ever contacted. Reload the page after changing this.'}
           </p>
         </Card>
+
+        {/* Voice is a way to reach the agent; with the AI off there is nothing
+            on the other end, so the card goes rather than sitting there inert. */}
+        {aiOn !== false && (
+          <Card>
+            <CardTitleEmber>Voice</CardTitleEmber>
+            <label className="field" style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+              <input type="checkbox" checked={handsFree} onChange={(e) => toggleHandsFree(e.target.checked)} style={{ width: 'auto' }} disabled={voiceHealth && !voiceHealth.voice} />
+              <span>Hands-free — always listen for “{voiceHealth?.wake_word || 'Spidey'}”</span>
+            </label>
+            <p className="muted" style={{ marginTop: 6, fontSize: 12.5 }}>
+              {voiceHealth && !voiceHealth.voice
+                ? 'Voice is off in config/os.toml — enable it there first.'
+                : 'When on, the mic arms automatically on every load, so you never click — just say her name. The first time in a browser may ask for microphone permission once; after that it’s automatic. Click the floating head any time to mute.'}
+            </p>
+          </Card>
+        )}
 
         <LockSettings />
 
-        <Card>
-          <CardTitleEmber>Advanced</CardTitleEmber>
-          <label className="field" style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-            <input type="checkbox" checked={dev} onChange={(e) => toggleDev(e.target.checked)} style={{ width: 'auto' }} />
-            <span>Show developer tabs (Agent, Brain, Usage, Events) in the sidebar</span>
-          </label>
-          <p className="muted" style={{ marginTop: 6, fontSize: 12.5 }}>
-            These are backend/debug views. Spidey is always available under OS ▸ ◆ Spidey.
-            The routes stay reachable by URL even when hidden.
-          </p>
-        </Card>
+        {aiOn !== false && (
+          <Card>
+            <CardTitleEmber>Advanced</CardTitleEmber>
+            <label className="field" style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+              <input type="checkbox" checked={dev} onChange={(e) => toggleDev(e.target.checked)} style={{ width: 'auto' }} />
+              <span>Show developer tabs (Agent, Brain, Usage, Events) in the sidebar</span>
+            </label>
+            <p className="muted" style={{ marginTop: 6, fontSize: 12.5 }}>
+              These are backend/debug views. Spidey is always available under OS ▸ ◆ Spidey.
+              The routes stay reachable by URL even when hidden.
+            </p>
+          </Card>
+        )}
       </div>
 
       <DataBackup />
