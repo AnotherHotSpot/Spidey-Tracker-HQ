@@ -133,11 +133,16 @@ function tty() {
 }
 
 async function ask(det) {
+  // A preset answers the question, but it must still SAY so: an unattended
+  // install that prints a step header and then nothing looks like a hang.
   const preset = (process.env.HQ_BRAIN || '').toLowerCase();
-  if (KNOWN.includes(preset)) return { choice: preset };
+  if (KNOWN.includes(preset)) {
+    say(dim(`HQ_BRAIN=${preset} — not asking.`));
+    return { choice: preset };
+  }
   // The old installers' single question, still honoured.
-  if (process.env.HQ_MODE === 'lite') return { choice: 'none' };
-  if (process.env.HQ_MODE === 'full') return { choice: 'ollama' };
+  if (process.env.HQ_MODE === 'lite') { say(dim('HQ_MODE=lite — no AI.')); return { choice: 'none' }; }
+  if (process.env.HQ_MODE === 'full') { say(dim('HQ_MODE=full — the local model.')); return { choice: 'ollama' }; }
 
   const input = tty();
   if (!input) return { choice: 'later', silent: true };
