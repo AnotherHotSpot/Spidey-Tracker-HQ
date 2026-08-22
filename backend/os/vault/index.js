@@ -6,6 +6,9 @@ import chokidar from 'chokidar';
 import { singleton } from '../../runtime.js';
 import { getOsConfig } from '../config.js';
 import { initVectorTable, scanVault, indexFile, removeNote, relPath, status } from './store.js';
+import { keywordMode, resetKeywordIndex } from './keyword-index.js';
+import { fts5Available } from '../../lib/sqlite-caps.js';
+import { db } from '../db.js';
 import { emit } from '../events.js';
 
 const DEBOUNCE_MS = 2000;
@@ -41,6 +44,18 @@ export async function rescan() {
   if (!vaultConfigured() || state.scanning) return vaultStatus();
   state.scanning = true;
   try {
+    // A Node upgrade can add FTS5 to a vault that was indexed without it (see
+    // keyword-index.js). Take the upgrade here and only here: rebuilding the
+    // keyword table throws its rows away, so it has to be paired with a full
+    // re-index, and a full re-index is exactly what this function is.
+    if (keywordMode() === 'like' && fts5Available(db)) {
+      resetKeywordIndex();
+      // indexFile() skips a note whose hash matches. Clearing the hashes makes
+      // every note count as changed, without dropping the rows (or the chunk
+      // embeddings hanging off them).
+      db.prepare("UPDATE os_vault_notes SET hash = ''").run();
+      console.log('  [os/vault] FTS5 is available now — rebuilding the keyword index.');
+    }
     const res = scanVault(getOsConfig().vault.path);
     state.lastScan = { at: new Date().toISOString(), indexed: res.indexed, removed: res.removed };
     return vaultStatus();

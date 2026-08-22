@@ -38,10 +38,30 @@ export function runMigrations() {
       console.log(`  [os] migration applied: ${f}`);
     } catch (e) {
       db.exec('ROLLBACK');
-      throw new Error(`[os] migration ${f} failed: ${e.message}`); // fail loud
+      // Fail loud, but say what to DO. This throw runs inside `next build`
+      // too (Next evaluates every route module, and route modules import the
+      // DB), where all the user sees otherwise is "Failed to collect page data
+      // for /api/<whatever route the worker happened to reach first>" — which
+      // points at an innocent file and reads like a Next bug.
+      throw new Error(`[os] migration ${f} failed: ${e.message}${migrationHint(e)}`);
     }
   }
   return n;
+}
+
+/**
+ * Turn a raw SQLite error into an instruction, for the failures that are about
+ * the Node BINARY rather than about HQ. `node:sqlite` is compiled into Node, so
+ * an optional module being absent is not something reinstalling HQ can fix —
+ * only a different Node can (backend/lib/sqlite-caps.js has the matrix).
+ */
+function migrationHint(e) {
+  const m = /no such module: (\w+)/i.exec(e.message || '');
+  if (!m) return '';
+  return (
+    `\n  This Node (${process.version}) was built without SQLite's ${m[1]} module.` +
+    '\n  Run `npm run doctor` for the details, or install Node 24 LTS from https://nodejs.org.'
+  );
 }
 
 runMigrations();

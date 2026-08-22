@@ -9,7 +9,7 @@ troubleshooting.
 
 | Software | Required? | Why |
 | --- | --- | --- |
-| Node.js 22.5+ (24 LTS recommended) | **Yes** | Runs everything — server, UI build, SQLite (built into Node). The one-line installer brings a private copy if you don't have one. |
+| Node.js 24 LTS (22.16+ works) | **Yes** | Runs everything — server, UI build, SQLite (built into Node, which is why the version matters: see [Node versions](#node-versions-and-why-they-matter)). The one-line installer brings a private copy if yours can't run HQ. |
 | [Ollama](https://ollama.com) | For the AI, by default | The free, local brain. `npm run os:model` installs it and pulls the model for you. Skip the AI entirely and HQ is a 100% offline dashboard — see [Lite mode](#lite-mode-no-ai). |
 | A Claude / OpenAI / Gemini account | Only if you want a hosted brain | Optional alternatives to the local model — see [Choosing the brain](#choosing-the-brain). |
 | An Apple Developer account | Only for Apple Music | The Music tab's full library player. Embeds work without it. |
@@ -27,18 +27,45 @@ import and no map analyst — and, crucially, nothing *tries*: every model path
 checks that switch first and refuses cleanly, so no provider is ever contacted
 and no model is ever loaded. Everything else in HQ is untouched.
 
-The installers ask for this up front, so choosing lite means the ~8 GB of
+The installers ask for this up front, so choosing **None** means the ~8 GB of
 Ollama, model weights and AI packages is never downloaded in the first place.
+And choosing it is not a one-way door: **Settings ▸ AI** in the app, or
+`npm run os:setup` in a terminal, switches lanes later — and only the "install
+Ollama" answer downloads anything.
 
 ```bash
+npm run os:setup      # pick a brain: none / Claude / Ollama / another endpoint
 npm run os:lite       # turn the AI off
 npm run os:lite-off   # turn it back on (you already have a brain)
 npm run os:model      # install the free local brain AND turn it back on
 ```
 
-There is also an **Enable the AI** switch in Settings, which writes the same
-config key. Restart HQ after changing it. Your data is never involved either
-way — the switch only decides whether HQ has a brain, not what it remembers.
+**Settings ▸ AI** writes the same config key, alongside the brain picker.
+Restart HQ after changing it. Your data is never involved either way — the
+switch only decides whether HQ has a brain, not what it remembers.
+
+## Node versions, and why they matter
+
+HQ has no native database dependency: it uses `node:sqlite`, which is compiled
+into the Node binary. That makes the Node build itself part of HQ's runtime, and
+it moved twice:
+
+| Node | `node:sqlite` | FTS5 | HQ |
+| --- | --- | --- | --- |
+| < 22.13 | needs `--experimental-sqlite` | no | won't start |
+| 22.13 – 22.15 | yes | no | runs; vault keyword search degraded |
+| **22.16+** | yes | **yes** | fully supported |
+| 23.x | yes | **no** | runs; vault keyword search degraded |
+| **24 LTS+** | yes | yes | **recommended** |
+
+"Degraded" means one thing only: the AI vault's keyword leg falls back from
+ranked full-text search to substring matching. Nothing else in HQ uses FTS5, and
+lite mode never touches it at all.
+
+This is why the installers **probe** rather than compare version numbers — they
+open a database and create a table, and fetch a private Node 24 only if that
+fails. `npm run doctor` runs the same checks against your machine and prints
+what it finds.
 
 ### Why the AI packages aren't installed by default
 
@@ -188,21 +215,42 @@ everything else under **Settings**. Load fictional sample data any time with
 
 ## Troubleshooting
 
+**Start with `npm run doctor`.** It checks the runtime, lists what HQ installed
+and where, and reports which brain is actually reachable — most of the entries
+below are things it names outright.
+
+**The build fails with `Failed to collect page data for /api/<something>`** —
+that is Next.js reporting *where* it was when something else threw. Next
+evaluates every route module during a build, and HQ's route modules open the
+database, so a database-layer problem is reported against whichever route the
+build worker happened to reach first. The real error is a few lines above it in
+the log. `npm run doctor` names it directly.
+
+**`[os] migration 003_os_vault.sql failed: no such module: fts5`** — your Node
+was built without SQLite's FTS5 (see [Node versions](#node-versions-and-why-they-matter)).
+HQ 1.6 and later create that index at runtime and fall back to substring search
+instead of failing; if you are seeing this, update HQ, or install Node 24 LTS
+and re-run `./setup.sh`.
+
+**`ERR_UNKNOWN_BUILTIN_MODULE: node:sqlite`** — Node older than 22.13. Install
+Node 24 LTS, or re-run the one-line installer and let it fetch a private copy
+into the HQ folder.
+
 **`node: command not found` right after installing Node** — open a new terminal;
 PATH changes only apply to new sessions.
 
 **Port 8787 already in use** — create `.env` with `PORT=8788` (any free port) and
 relaunch.
 
-**The agent says it can't reach a model** — run `npm run os:model` and make sure
-Ollama is running (`ollama list` should succeed). If you switched to a cloud
-provider, check that the key is in `.env` and the `[llm.fallback] provider`
-matches it.
+**The agent says it can't reach a model** — open **Settings ▸ AI**: it shows
+which lane is selected and what is missing from it. From a terminal,
+`npm run os:setup` offers the same choices, and `npm run doctor` reports
+whether Ollama is answering and whether a Claude login or key was found.
 
 **Spidey, voice and the OS tabs are missing from the sidebar** — this install is
 in lite mode. HQ prints `posture: LITE` at boot and `/api/os/health` reports
-`"agent": false`. Run `npm run os:model`, or turn on **Enable the AI** in
-Settings, and restart.
+`"agent": false`. Turn it back on in **Settings ▸ AI** (which also
+says what that lane still needs), or run `npm run os:setup`, then restart.
 
 **"needs the @anthropic-ai/claude-agent-sdk package"** — you have a Claude login
 but not the SDK, which isn't installed by default. Run `npm run os:ai`. Or

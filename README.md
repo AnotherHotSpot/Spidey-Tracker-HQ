@@ -16,7 +16,8 @@ bill. Prefer Claude, OpenAI, or Gemini? Attach any of them in one step
 ## Install — one line, that's it
 
 Nothing to pre-install: no Git, no Node.js. The installer asks **one** question —
-with or without the AI (see [Lite mode](#lite-mode--hq-without-the-ai)).
+which brain, if any (see [Lite mode](#lite-mode--hq-without-the-ai)) — and asks
+it up front, so you can walk away while it works.
 
 **macOS / Linux** — paste into a terminal:
 ```bash
@@ -30,33 +31,51 @@ irm https://raw.githubusercontent.com/AnotherHotSpot/Spidey-Tracker-HQ/main/inst
 
 The installer:
 
-1. asks **full or lite** — the AI included, or not at all;
-2. downloads HQ into a single folder (`~/HQ`, or `%USERPROFILE%\HQ` on Windows);
-3. brings along a private copy of Node.js if your machine doesn't have a
-   new-enough one (no admin rights — it lives inside the HQ folder and touches
-   nothing else);
+1. downloads HQ into a single folder (`~/HQ`, or `%USERPROFILE%\HQ` on Windows);
+2. checks that your Node.js can run HQ, and brings along a private copy of
+   Node 24 if it can't (no admin rights — it lives inside the HQ folder and
+   touches nothing else);
+3. **asks which brain you want** — and three of the four answers download
+   nothing at all:
+
+   | | What it costs | What it is |
+   | --- | --- | --- |
+   | **None** | nothing | Lite mode. HQ complete, no AI. |
+   | **Claude** | ~250 MB, no model | Uses the Claude account you already have. |
+   | **Ollama** | ~5 GB, or **0** if you already have it | Free, fully local, no account. |
+   | **Another endpoint** | nothing | OpenAI, Gemini, LM Studio, any OpenAI-compatible URL. |
+
 4. installs dependencies and builds the app;
-5. **full mode only — sets up the free local AI**: installs
-   [Ollama](https://ollama.com) if needed, starts it, and downloads the model
-   sized to your RAM;
+5. sets up the brain you picked (this is the only step that can download a
+   model, and only if you asked for Ollama);
 6. makes a double-clickable launcher (an **HQ** app in `~/Applications` on
    macOS, an **HQ** shortcut on your Desktop on Windows, an app-menu entry on
-   Linux) and opens HQ.
+   Linux), opens HQ, and prints exactly what it put where.
 
-Skip the question with `HQ_MODE=lite` / `HQ_MODE=full` (`$env:HQ_MODE` on
-Windows) set beforehand.
+Skip the question with `HQ_BRAIN=none|claude|ollama|endpoint` (`$env:HQ_BRAIN`
+on Windows) set beforehand. Nothing is permanent — **Settings ▸ AI** switches
+brains later, or run `npm run os:setup` for the same menu.
 
 Re-running the same line later **updates** HQ in place — your data and settings
 are never touched (they live in gitignored files: `data/hq.db`, `.env`,
-`config/os.toml`). To uninstall, delete the HQ folder and the launcher; nothing
-else on the machine was changed.
+`config/os.toml`). To remove HQ, see [Uninstalling](#uninstalling).
 
 ## System requirements
 
-The only hard requirement is **Node.js 22.5+** (24 LTS recommended — HQ uses the
-built-in `node:sqlite`). No Python, no compilers, no database server, no Docker,
-no admin rights. Everything else scales with how much AI you want, and each tier
-is opt-in — you are never charged disk or RAM for a feature you didn't turn on.
+The only hard requirement is **Node.js 24 LTS** (22.16+ also works). No Python,
+no compilers, no database server, no Docker, no admin rights.
+
+HQ stores everything in SQLite through Node's own built-in `node:sqlite`, which
+is why the version matters more than it usually would: that module was added in
+22.5 behind a flag, unflagged in 22.13 / 23.4, and only compiled **with FTS5**
+from 22.16 on — the whole 23.x line lacks it. The installers don't do that
+arithmetic; they run the thing HQ needs and, if your Node can't, fetch a private
+Node 24 into the HQ folder. `npm run doctor` reports the same check any time.
+(On a Node without FTS5 everything works; only the AI vault's keyword search
+falls back to plain substring matching.)
+
+Everything else scales with how much AI you want, and each tier is opt-in — you
+are never charged disk or RAM for a feature you didn't turn on.
 
 | | Lite (no AI) | + Local AI | + Voice |
 | --- | --- | --- | --- |
@@ -101,8 +120,9 @@ cd hq
 ./setup.sh          # Windows: powershell -ExecutionPolicy Bypass -File setup.ps1
 ```
 
-`setup.sh` checks Node, asks full or lite, installs dependencies, sets up the
-local AI model, then builds and opens the app. Or do it by hand:
+`setup.sh` checks that your Node can run HQ, asks which brain you want, installs
+dependencies, sets that brain up, then builds and opens the app. Or do it by
+hand:
 
 ```bash
 npm install
@@ -115,9 +135,9 @@ Skip step two for a lite tree — `npm run os:lite` turns the AI off, and
 
 ## Lite mode — HQ without the AI
 
-Answer **2** at the installer (or run `npm run os:lite` any time) and HQ runs
-with no AI at all: **~8 GB less on disk, no Ollama on your machine, and not one
-model download.**
+Answer **1 — None** at the installer (or run `npm run os:lite` any time) and HQ
+runs with no AI at all: **~8 GB less on disk, no Ollama on your machine, and not
+one model download.**
 
 What you keep: everything else. Today, Calendar, Classes, Tasks, Budget,
 Progress, Goals, Habits, Insights, Résumé, Internships, Spidey Map, Music,
@@ -133,15 +153,17 @@ Under the hood it is one switch — `[agent] enabled = false` in
 `config/os.toml` — checked at the single point every model path goes through.
 Nothing tries a provider, so nothing can accidentally reach one.
 
-**It is fully reversible.** One command, no reinstall, data untouched:
+**It is fully reversible, and adding an AI later does not mean a big download.**
+**Settings ▸ AI** in the app switches between Off, Claude and a local model, and
+tells you what (if anything) is still missing. The same menu from a terminal:
 
 ```bash
-npm run os:model
+npm run os:setup
 ```
 
-That installs the free local brain and flips the switch back on. Already have a
-brain (Ollama, a Claude login, an API key)? Just turn on **Enable the AI** in
-Settings, or run `npm run os:lite-off`, and restart HQ.
+Already have a brain (Ollama running, a Claude login, an API key)? Picking it
+there is the whole job — nothing is fetched. Only the Ollama answer downloads a
+model, and only when you don't already have one.
 
 ## The AI agent
 
@@ -158,6 +180,10 @@ palette, or hands-free **voice**.
 HQ ships pointed at a **free, fully-local** model, and lets you swap in a
 hosted one whenever you want. All of this is one block in `config/os.toml`
 (`[llm]` / `[llm.fallback]`) — no code changes.
+
+The quickest way is **Settings ▸ AI** in the app, or `npm run os:setup` in the
+HQ folder — both offer the same choices and write the config for you. The table
+below is what they write, for anyone who would rather do it by hand.
 
 | Brain | Cost | Setup |
 | --- | --- | --- |
@@ -190,6 +216,8 @@ npm run app          # build the frontend + open the native desktop window
 npm run app:dev      # open without rebuilding (faster relaunch)
 npm run dev          # dev server with live reload (http://localhost:8787)
 npm test             # backend test suite
+npm run doctor       # what this machine can run + what HQ installed where
+npm run os:setup     # pick a brain (none / Claude / Ollama / another endpoint)
 npm run os:model     # install/refresh the local Ollama model (also un-lites HQ)
 npm run os:models    # fetch the voice packages + models
 npm run os:ai        # fetch the Claude Agent SDK (only for the Claude lane)
@@ -240,6 +268,49 @@ from other devices; set `HQ_HOST=0.0.0.0` in `.env` if you want LAN/phone access
 - **Config:** `.env` (port, bind address, optional API keys) and `config/os.toml`
   (agent/voice/brain knobs) live in the project directory and are **gitignored**.
 
+### Everything HQ puts on your machine
+
+Run `npm run doctor` for this list with live sizes. There is nothing else — no
+system files, no registry keys, no login items, no services, no daemons.
+
+| What | Where | Size |
+| --- | --- | --- |
+| HQ, your data, dependencies, build | the HQ folder (`~/HQ` by default) | ~1.1 GB |
+| Private Node.js (only if yours couldn't run HQ) | `<HQ>/.node` | ~50 MB |
+| Voice models (only if you ran `npm run os:models`) | `<HQ>/data/os/models` | ~1.06 GB |
+| Launcher | `~/Applications/HQ.app`, Desktop `HQ.lnk`, or `~/.local/share/applications/hq.desktop` | tiny |
+| **Ollama + models** (only if you chose the local brain) | `~/.ollama` and Ollama's own install | ~8 GB |
+
+### Uninstalling
+
+```bash
+cd ~/HQ && ./uninstall.sh     # Windows: cd $env:USERPROFILE\HQ ; .\uninstall.ps1
+```
+
+It prints the table above with real sizes and asks what to remove: just the
+rebuildable bulk (`node_modules`, the build, the private Node), all of HQ but
+**keep a copy of your data**, or all of it. Nothing is deleted until you have
+seen the exact paths and typed `remove`. Add `--dry-run` (`-DryRun`) to look
+without touching anything.
+
+Ollama is never removed for you — other apps may use it — but the uninstaller
+tells you where it is and the one command that removes it.
+
+### Troubleshooting
+
+**Start here:** `npm run doctor` in the HQ folder. It checks the runtime, prints
+what is installed where, and reports which brain HQ can actually reach.
+
+| Symptom | What it means |
+| --- | --- |
+| Build fails: `Failed to collect page data for /api/…` | Next.js evaluates every route while building, so a database-layer problem surfaces with an unrelated route's name. Look a few lines above it for the real error, and run `npm run doctor`. |
+| `no such module: fts5` | Your Node was built without SQLite's FTS5 (all of 23.x, and 22.5–22.15). HQ 1.6+ degrades instead of failing; on an older copy, update HQ or install Node 24 LTS. |
+| `ERR_UNKNOWN_BUILTIN_MODULE: node:sqlite` | Node is older than 22.13. Install Node 24 LTS from [nodejs.org](https://nodejs.org), or re-run the installer and let it fetch a private copy. |
+| `database is locked` during a build | HQ is already running. `npm run build` uses a scratch database, so this means an older copy — update. |
+| No ◆ Spidey, no voice, no Ask HQ | Lite mode is on. **Settings ▸ AI** turns it back on once a brain is available. |
+| "HQ can't reach a model" | The brain isn't set up. **Settings ▸ AI** or `npm run os:setup` says which piece is missing and the one command that fetches it. |
+| Ollama installed but HQ says it isn't answering | The Ollama server isn't running. Start it (`ollama serve`, or launch the app) and reload HQ. |
+
 ## Security & privacy
 
 - The core app is fully local: no telemetry, no cloud, no accounts.
@@ -282,9 +353,12 @@ hq/
     seed.js              fictional sample data
     os/                  the agent layer (llm lanes, tools, voice, vault, brain)
   scripts/
+    ai-setup.mjs         `npm run os:setup` — the brain picker every installer uses
     ollama-setup.mjs     `npm run os:model` — the free local brain
     ai-deps.mjs          the on-demand AI packages (`os:ai`, `os:models`)
     lite-mode.mjs        `npm run os:lite` — the AI master switch
+    doctor.mjs           `npm run doctor` — runtime + install report
+  uninstall.sh/.ps1      the inventory, and the remover
   config/os.toml.example the reference config (copy to config/os.toml)
   docs/                  SETUP, and os/{ARCHITECTURE,RUNBOOK,THREAT_MODEL}
 ```

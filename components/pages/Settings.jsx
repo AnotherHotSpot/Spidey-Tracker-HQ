@@ -11,6 +11,7 @@ import DataBackup from '@/components/DataBackup';
 import { devTabsOn } from '@/lib/devtabs';
 import { handsFreeOn } from '@/components/os/VoiceOrb';
 import LockSettings from '@/components/os/LockSettings';
+import AiSettings from '@/components/os/AiSettings';
 
 export default function Settings() {
   const [settings, setSettings] = useState(null);
@@ -32,19 +33,9 @@ export default function Settings() {
   // The AI master switch, mirrored here (not only in Spidey Settings) because
   // Spidey Settings lives in the OS group — which lite mode hides. Without a
   // control on this page a lite install has no way back to the AI in the UI.
-  const [aiOn, setAiOn] = useState(null); // null until /os/config answers
-
-  async function toggleAi(on) {
-    const before = aiOn;
-    setAiOn(on); // optimistic: the switch should feel instant
-    try {
-      await api.patch('/os/config', { path: 'agent.enabled', value: on });
-      setMsg(on ? 'AI on — reload to see Spidey.' : 'AI off — reload to hide it.');
-    } catch (e) {
-      setAiOn(before);
-      setMsg(`Could not save — ${e.message}`);
-    }
-  }
+  // AiSettings owns the control and reports the state back up; this page only
+  // uses it to decide whether the agent-shaped cards below are worth showing.
+  const [aiOn, setAiOn] = useState(null); // null until /os/llm answers
 
   function toggleDev(on) {
     setDev(on);
@@ -67,7 +58,6 @@ export default function Settings() {
       setWeatherUnit((s.weather_unit || 'f').toLowerCase() === 'c' ? 'c' : 'f');
     }).catch((e) => setLoadErr(e.message));
     api.get('/os/health').then(setVoiceHealth).catch(() => {});
-    api.get('/os/config').then((c) => setAiOn(c?.agent?.enabled !== false)).catch(() => {});
   }, []);
 
   // Both said "Saved." unconditionally — including when the save had failed.
@@ -135,24 +125,8 @@ export default function Settings() {
           </div>
         </Card>
 
-        <Card>
-          <CardTitleEmber>AI</CardTitleEmber>
-          <label className="field" style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-            <input
-              type="checkbox"
-              checked={aiOn !== false}
-              disabled={aiOn === null}
-              onChange={(e) => toggleAi(e.target.checked)}
-              style={{ width: 'auto' }}
-            />
-            <span>Enable the AI (Spidey, voice, the brain)</span>
-          </label>
-          <p className="muted" style={{ marginTop: 6, fontSize: 12.5 }}>
-            {aiOn === false
-              ? 'Lite mode: HQ runs with no AI at all. Everything else — calendar, classes, tasks, budget, habits, résumé, internships, the map — works exactly the same. Turn this on once you have a brain installed (`npm run os:model` sets up the free local one).'
-              : 'Off turns the whole AI off: no agent, no voice, no nightly brain, no AI-assisted import or map analyst. Nothing else in HQ changes, and no model is ever contacted. Reload the page after changing this.'}
-          </p>
-        </Card>
+        {/* Never hidden in lite mode - it is the way back to having an AI. */}
+        <AiSettings onMessage={setMsg} onLaneChange={setAiOn} />
 
         {/* Voice is a way to reach the agent; with the AI off there is nothing
             on the other end, so the card goes rather than sitting there inert. */}

@@ -9,6 +9,7 @@ import { db } from '../db.js';
 import { singleton } from '../../runtime.js';
 import { parseNote, chunkNote, sha1 } from './parse.js';
 import { embed, embedderReady, embedderError } from './embedder.js';
+import { ensureKeywordIndex, keywordMode } from './keyword-index.js';
 import { emit } from '../events.js';
 
 const require = createRequire(import.meta.url);
@@ -68,6 +69,7 @@ export const relPath = (vaultPath, abs) =>
 
 /** Index one file. Returns 'unchanged' | 'indexed' | 'removed'. */
 export function indexFile(vaultPath, abs) {
+  ensureKeywordIndex(); // FTS5 table or its plain-table stand-in — see keyword-index.js
   const rel = relPath(vaultPath, abs);
   let raw, st;
   try {
@@ -139,6 +141,7 @@ function dropChunk(id) {
 }
 
 export function removeNote(rel) {
+  ensureKeywordIndex();
   const chunks = db.prepare('SELECT id FROM os_vault_chunks WHERE path = ?').all(rel);
   for (const c of chunks) dropChunk(c.id);
   db.prepare('DELETE FROM os_vault_chunks WHERE path = ?').run(rel);
@@ -249,5 +252,5 @@ export function status() {
   const links = db.prepare('SELECT COUNT(*) c FROM os_vault_links').get().c;
   const chunks = db.prepare('SELECT COUNT(*) c FROM os_vault_chunks').get().c;
   const embedded = db.prepare('SELECT COUNT(*) c FROM os_vault_chunks WHERE embedded = 1').get().c;
-  return { notes, links, chunks, embedded, vectors: state.ready };
+  return { notes, links, chunks, embedded, vectors: state.ready, keywords: keywordMode() };
 }

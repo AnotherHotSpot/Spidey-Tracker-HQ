@@ -92,3 +92,32 @@ test('getEditableConfig exposes the sliders and conversation_mode', () => {
   assert.equal(typeof e.voice.conversation_mode, 'boolean');
   assert.ok('web' in e && 'system' in e);
 });
+
+// ---- the brain switch (Settings > AI, and `npm run os:setup`) ---------------
+//
+// These knobs are what let a lite install add an AI later without editing TOML
+// by hand. They are the first STRING values in EDITABLE, and a string is the
+// one type that can produce a file setTomlScalar cannot read back — hence the
+// character rule.
+
+test('setConfigValue writes string knobs quoted, and reflects them live', () => {
+  cfg.setConfigValue('llm.fallback.provider', 'openai');
+  assert.equal(cfg.getOsConfig().llm.fallback.provider, 'openai');
+  assert.match(readFileSync(cfgPath, 'utf8'), /provider = "openai"/, 'quoted, so TOML can read it back');
+
+  cfg.setConfigValue('llm.fallback.model', 'granite4.1:8b');
+  assert.match(readFileSync(cfgPath, 'utf8'), /model = "granite4\.1:8b"/);
+
+  cfg.setConfigValue('llm.fallback.base_url', 'http://127.0.0.1:1234/v1');
+  assert.match(readFileSync(cfgPath, 'utf8'), /base_url = "http:\/\/127\.0\.0\.1:1234\/v1"/);
+});
+
+test('setConfigValue rejects string values it could not write back', () => {
+  const before = readFileSync(cfgPath, 'utf8');
+  assert.throws(() => cfg.setConfigValue('llm.fallback.provider', 'anthropic'), /must be one of/);
+  assert.throws(() => cfg.setConfigValue('llm.prefer', 'whatever'), /must be one of/);
+  assert.throws(() => cfg.setConfigValue('llm.fallback.model', 'my model'), /may only contain/);
+  assert.throws(() => cfg.setConfigValue('llm.fallback.model', 'x" # nope'), /may only contain/);
+  assert.throws(() => cfg.setConfigValue('llm.fallback.model', 42), /must be text/);
+  assert.equal(readFileSync(cfgPath, 'utf8'), before, 'a rejected write must not touch the file');
+});

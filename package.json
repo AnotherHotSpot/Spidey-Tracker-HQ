@@ -1,6 +1,6 @@
 {
   "name": "hq",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "private": true,
   "type": "module",
   "description": "HQ — local-first single-user life manager (classes, calendar, budget, tasks, habits, attendance, résumé) with an optional local-AI voice agent",
@@ -12,6 +12,8 @@
     "seed": "node --no-warnings=ExperimentalWarning backend/seed.js",
     "test": "node --no-warnings=ExperimentalWarning --test \"backend/test/*.test.js\"",
     "backfill": "node --no-warnings=ExperimentalWarning backend/backfill-activity.js",
+    "doctor": "node scripts/doctor.mjs",
+    "os:setup": "node scripts/ai-setup.mjs",
     "os:model": "node scripts/ollama-setup.mjs",
     "os:models": "node scripts/ai-deps.mjs voice && node backend/os/voice/download-models.mjs",
     "os:ai": "node scripts/ai-deps.mjs claude",

@@ -1,7 +1,13 @@
 -- HQ/OS Phase 4 — the Obsidian bridge (read path storage).
--- os_vault_notes/links/chunks mirror the vault; FTS5 is the keyword leg of
--- hybrid search. The vector leg (vec0 virtual table) is created at runtime
--- after the sqlite-vec extension loads — never in a migration.
+-- os_vault_notes/links/chunks mirror the vault.
+--
+-- NEITHER leg of hybrid search is created here. The vector leg (vec0) needs
+-- the sqlite-vec extension loaded first, and the keyword leg (FTS5) needs a
+-- Node whose built-in SQLite was compiled with FTS5 — which several shipping
+-- versions were not. Both are created at runtime instead, where "this machine
+-- can't" degrades the feature rather than failing the migration and taking
+-- `npm install` / `npm run build` down with it. See
+-- backend/os/vault/keyword-index.js and store.js#initVectorTable.
 
 CREATE TABLE IF NOT EXISTS os_vault_notes (
   path             TEXT PRIMARY KEY,   -- vault-relative, forward slashes
@@ -33,11 +39,9 @@ CREATE TABLE IF NOT EXISTS os_vault_chunks (
 );
 CREATE INDEX IF NOT EXISTS idx_vault_chunks_path ON os_vault_chunks(path);
 
-CREATE VIRTUAL TABLE IF NOT EXISTS os_vault_fts USING fts5(
-  path UNINDEXED,
-  title,
-  body
-);
+-- os_vault_fts (the keyword index) is created by ensureKeywordIndex() — see
+-- the header. Databases migrated before v1.6.0 already have the FTS5 version
+-- of it from this file and keep using it untouched.
 
 -- Provenance ledger for the write path: HQ may only overwrite/append files it
 -- created (all under the vault's HQ/ folder). This is the source of truth.

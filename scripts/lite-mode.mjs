@@ -14,7 +14,7 @@
 import { existsSync, copyFileSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { setTomlScalar } from '../backend/os/config.js';
+import { setTomlScalar } from '../backend/lib/toml-scalar.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const CFG = path.join(ROOT, 'config', 'os.toml');

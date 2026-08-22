@@ -48,3 +48,6 @@ frontend/public/models/*.bin
 # staged by `npm run os:face-model`. Fetched at setup like the voice models,
 # never committed.
 frontend/public/models/face/
+
+# the installer's answer to "which brain?", consumed by the next step
+.hq-brain

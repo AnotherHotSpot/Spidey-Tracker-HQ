@@ -45,6 +45,23 @@ The agent layer (**Spidey**, code path `jarvis`) lives in `backend/os/` +
   list a mutate tool there; gates/caps must live in `canUseTool`.
 - **`node:sqlite` has no `.transaction()`** — use `db.exec('BEGIN')` /
   `COMMIT` / `ROLLBACK`. The DB opens with `{ allowExtension: true }` (sqlite-vec).
+- **Never assume a SQLite compile-time module exists.** `node:sqlite` is part of
+  the Node BINARY, so its feature set is the user's, not ours: FTS5 is missing
+  from 22.5–22.15 and from every 23.x. Anything optional goes in a runtime
+  creator that can degrade — `backend/os/vault/keyword-index.js` (FTS5) and
+  `initVectorTable()` (sqlite-vec) — **never in a `backend/migrations/*.sql`
+  file**. A throwing migration doesn't just fail at runtime: `next build`
+  evaluates every route module, route modules import the DB, so it kills the
+  build and reports itself as `Failed to collect page data for /api/<whatever
+  route the worker reached first>`. That cost a macOS user their whole install.
+  `backend/lib/sqlite-caps.js` holds the probe; `HQ_NO_FTS5=1` forces the
+  degraded path so it can be tested on a machine that has FTS5
+  (`backend/test/vault-keyword.test.js`).
+- **The installers probe, they don't compare version numbers.** `install.sh` /
+  `install.ps1` / `setup.*` run a real `DatabaseSync` and fetch a private Node 24
+  only if that fails. A semver gate is what let Node 23 through in the first
+  place. `npm run doctor` runs the same checks and is the first thing to ask
+  anyone reporting an install problem.
 - **On Windows, PowerShell 5.1 mangles UTF-8** — edit `config/os.toml` and other
   config files via `node -e "..."`, not `Set-Content`/`Get-Content`.
 - **OSIRIS / Spidey Map (`/osiris`) is the one big outbound-network feature**,

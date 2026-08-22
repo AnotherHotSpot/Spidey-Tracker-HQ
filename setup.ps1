@@ -1,71 +1,82 @@
-# HQ bootstrap - Windows.
+# HQ bootstrap - Windows, run from inside a clone.
 #   powershell -ExecutionPolicy Bypass -File setup.ps1
-# Checks Node 22.5+, offers to install it via winget if missing, installs
-# dependencies, builds, and opens the app. Safe to re-run any time.
 #
-# Asks whether to include the AI. Set $env:HQ_MODE to 'lite' or 'full' first to
-# skip the question - lite means no Ollama and no model download at all.
+# Checks that this machine's Node can actually run HQ, offers winget if it
+# can't, installs dependencies, builds, sets up the brain you picked, and opens
+# the app. Safe to re-run any time.
+#
+# Skip the brain question with $env:HQ_BRAIN = 'none'|'claude'|'ollama'|
+# 'endpoint' ($env:HQ_MODE = 'lite'|'full' still works).
+#
+# KEEP THIS FILE PURE ASCII - see the note at the top of install.ps1.
 $ErrorActionPreference = 'Stop'
-$MIN_MAJOR = 22
-$MIN_MINOR = 5
-$Mode = if ($env:HQ_MODE) { $env:HQ_MODE.ToLower() } else { '' }
 
-function Get-NodeVersion {
-    try {
-        $v = (& node --version) 2>$null
-        if ($v -match '^v(\d+)\.(\d+)') { return @([int]$Matches[1], [int]$Matches[2]) }
-    } catch {}
-    return $null
+$script:Step = 0
+function Show-Step($text) {
+    $script:Step++
+    Write-Host ''
+    Write-Host ("  [{0}/5] " -f $script:Step) -NoNewline -ForegroundColor DarkGray
+    Write-Host $text -ForegroundColor White
 }
-
-Write-Host ''
-Write-Host '  HQ setup' -ForegroundColor Yellow
-Write-Host '  --------'
-
-$node = Get-NodeVersion
-$ok = $node -and ($node[0] -gt $MIN_MAJOR -or ($node[0] -eq $MIN_MAJOR -and $node[1] -ge $MIN_MINOR))
-
-if (-not $ok) {
-    if ($node) {
-        Write-Host "  Found Node v$($node[0]).$($node[1]) - HQ needs $MIN_MAJOR.$MIN_MINOR+ (24 LTS recommended)." -ForegroundColor Red
-    } else {
-        Write-Host '  Node.js is not installed.' -ForegroundColor Red
-    }
-    $winget = Get-Command winget -ErrorAction SilentlyContinue
-    if ($winget) {
-        $answer = Read-Host '  Install Node.js LTS with winget now? [Y/n]'
-        if ($answer -eq '' -or $answer -match '^[Yy]') {
-            winget install OpenJS.NodeJS.LTS --accept-package-agreements --accept-source-agreements
-            Write-Host ''
-            Write-Host '  Node installed. Close this window, open a NEW terminal, and run setup.ps1 again' -ForegroundColor Yellow
-            Write-Host '  (the new PATH only applies to new terminals).'
-            exit 0
-        }
-    }
-    Write-Host '  Install Node.js 24 LTS from https://nodejs.org and run setup.ps1 again.'
+function Show-Muted($text) { Write-Host "        $text" -ForegroundColor DarkGray }
+function Show-Good($text)  { Write-Host "        $text" -ForegroundColor Green }
+function Show-Warn($text)  { Write-Host "        $text" -ForegroundColor Yellow }
+function Stop-Setup($text) {
+    Write-Host ''
+    Write-Host "  X  $text" -ForegroundColor Red
+    Write-Host ''
     exit 1
 }
 
-Write-Host "  Node v$($node[0]).$($node[1]) OK"
-
-if ($Mode -ne 'lite' -and $Mode -ne 'full') {
-    $answer = ''
-    try { $answer = Read-Host '  Include the AI assistant? Installs Ollama + a local model, ~5 GB. [Y/n]' } catch { $answer = '' }
-    $Mode = if ($answer -match '^\s*[Nn]') { 'lite' } else { 'full' }
+# What HQ needs is not a version number but a working node:sqlite - see the
+# long note in install.ps1. Node 24 LTS is the recommendation; 22.16+ works too.
+function Test-NodeOk {
+    try {
+        $probe = & node -e "try { const {DatabaseSync} = require('node:sqlite'); const d = new DatabaseSync(':memory:'); d.exec('CREATE TABLE t(a)'); d.close(); console.log('ok'); } catch (e) { console.log('no'); }"
+        return ($probe -join '') -match 'ok'
+    } catch { return $false }
 }
 
-Write-Host '  Installing dependencies (first run takes a few minutes)...'
-npm install --no-audit --no-fund
-if ($LASTEXITCODE -ne 0) { Write-Host '  npm install failed - see output above.' -ForegroundColor Red; exit 1 }
+Write-Host ''
+Write-Host '  HQ setup' -ForegroundColor White
+Write-Host '  --------' -ForegroundColor DarkGray
 
-if ($Mode -eq 'lite') {
-    Write-Host '  Lite mode: no AI. Add it later with "npm run os:model".'
-    node scripts\lite-mode.mjs on
+Show-Step 'Checking Node.js'
+if (Test-NodeOk) {
+    Show-Good "Node $(& node --version) can run HQ."
 } else {
-    Write-Host '  Setting up the local AI model (Ollama) - free, fully local...'
-    try { node scripts\ollama-setup.mjs } catch { Write-Host '  (Local-model setup skipped; run "npm run os:model" any time.)' }
-    try { node scripts\ai-deps.mjs ensure } catch { Write-Host '  (Optional AI packages skipped.)' }
+    $have = $null
+    try { $have = & node --version } catch { }
+    if ($have) { Show-Warn "Node $have can't run HQ's database layer (node:sqlite)." }
+    else { Show-Warn 'Node.js is not installed.' }
+
+    if (Get-Command winget -ErrorAction SilentlyContinue) {
+        $answer = Read-Host '        Install Node.js 24 LTS with winget now? [Y/n]'
+        if ($answer -eq '' -or $answer -match '^[Yy]') {
+            winget install OpenJS.NodeJS.LTS --accept-package-agreements --accept-source-agreements
+            Write-Host ''
+            Show-Warn 'Node installed. Close this window, open a NEW terminal, and run setup.ps1 again'
+            Show-Muted '(the new PATH only applies to new terminals).'
+            exit 0
+        }
+    }
+    Stop-Setup 'Install Node 24 LTS from https://nodejs.org and run setup.ps1 again.'
 }
 
-Write-Host '  Building and launching HQ...'
+Show-Step 'Choosing a brain'
+# Asked up front so the rest can run unattended. Same menu as every other
+# installer - it lives in scripts\ai-setup.mjs, not duplicated per platform.
+node scripts\ai-setup.mjs ask
+
+Show-Step 'Installing dependencies'
+Show-Muted 'A few minutes the first time. None of this is AI.'
+npm install --no-audit --no-fund
+if ($LASTEXITCODE -ne 0) { Stop-Setup 'npm install failed - scroll up for the reason.' }
+
+Show-Step 'Setting up your brain'
+try { node scripts\ai-setup.mjs apply } catch { Show-Warn "Brain setup skipped - run 'npm run os:setup' any time." }
+try { node scripts\ai-deps.mjs ensure | Out-Null } catch { }
+
+Show-Step 'Building and launching HQ'
 npm run app
+if ($LASTEXITCODE -ne 0) { Stop-Setup "The build failed. Run 'npm run doctor' - it names the cause." }

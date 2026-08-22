@@ -4,67 +4,51 @@
 #   /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/AnotherHotSpot/Spidey-Tracker-HQ/main/install.sh)"
 #
 # No Git, no Node. Downloads HQ into ~/HQ, brings along a private copy of
-# Node.js if the machine doesn't have a new-enough one (no Homebrew, no sudo —
-# it lives inside ~/HQ/.node and touches nothing else), installs dependencies,
-# builds, creates a double-clickable app (HQ.app in ~/Applications on macOS, a
-# menu entry on Linux), and opens HQ. Safe to re-run any time: it updates the
-# code in place and never touches your data (data/, .env, config/os.toml).
+# Node.js if the machine's own can't run HQ (no Homebrew, no sudo — it lives
+# inside ~/HQ/.node and touches nothing else), installs dependencies, builds,
+# creates a double-clickable app (HQ.app in ~/Applications on macOS, a menu
+# entry on Linux), and opens HQ. Safe to re-run any time: it updates the code in
+# place and never touches your data (data/, .env, config/os.toml).
 #
-# ONE question: full or lite.
-#   full  the AI included — installs Ollama and pulls a local model (~5 GB).
-#   lite  no AI at all. HQ itself is identical; Spidey, voice and the brain are
-#         simply not there. ~5 GB less to download, no Ollama on your machine.
-#         Reversible any time with `npm run os:model` inside the HQ folder.
+# ONE question, asked early so you can walk away: which brain, if any.
+#   none      lite. No AI at all — and nothing extra downloaded.
+#   claude    your existing Claude account. One package, no model.
+#   ollama    free, fully local. ~5 GB, or nothing if you already have it.
+#   endpoint  OpenAI / Gemini / LM Studio / any OpenAI-compatible URL.
+# Everything but HQ itself is optional, reversible, and changeable in Settings.
 #
-# Set HQ_MODE=lite or HQ_MODE=full beforehand to skip the question (unattended
-# installs get 'full' if it is unset and there is no terminal to prompt on).
-# Override the install location with:  HQ_DIR=/some/path bash install.sh
+# Skip the question with HQ_BRAIN=none|claude|ollama|endpoint|later (HQ_MODE=
+# lite|full still works). Override the location with HQ_DIR=/some/path.
+#
+# Everything this installer creates is listed at the end and removed by
+# ./uninstall.sh — nothing else on the machine is touched.
 set -euo pipefail
 
 REPO="AnotherHotSpot/Spidey-Tracker-HQ"
 BRANCH="main"
 HQ_DIR="${HQ_DIR:-$HOME/HQ}"
-HQ_MODE="${HQ_MODE:-}"
-MIN_MAJOR=22
-MIN_MINOR=5
 
-echo ""
-echo "  HQ installer"
-echo "  ------------"
-
-# ------------------------------------------------------------------- mode --
-# Asked BEFORE anything is downloaded, so choosing lite actually saves the
-# download rather than deleting it afterwards.
-#
-# stdin is the SCRIPT ITSELF under `bash -c "$(curl ...)"`, so `read` here would
-# consume nothing and return instantly. /dev/tty is the user's actual terminal —
-# the only readable handle in that pipeline. When there is no tty (CI, a
-# provisioning script) the documented default applies without hanging.
-if [ "$HQ_MODE" != "lite" ] && [ "$HQ_MODE" != "full" ]; then
-  if [ -r /dev/tty ]; then
-    echo ""
-    echo "  Include the AI assistant?"
-    echo "    [1] Yes - full install. Spidey, voice and the brain, running on a"
-    echo "        free local model. Installs Ollama and pulls ~5 GB. (default)"
-    echo "    [2] No  - lite install. Everything else in HQ, no AI: calendar,"
-    echo "        classes, tasks, budget, habits, resume, internships, the map."
-    echo "        Nothing extra downloaded. You can add the AI later."
-    echo ""
-    printf "  Choice [1/2]: "
-    read -r answer </dev/tty || answer=""
-    case "$answer" in
-      2*) HQ_MODE="lite" ;;
-      *)  HQ_MODE="full" ;;
-    esac
-  else
-    HQ_MODE="full"
-  fi
-fi
-if [ "$HQ_MODE" = "lite" ]; then
-  echo "  Mode: lite (no AI)"
+# ------------------------------------------------------------------- looks --
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
+  B=$'\033[1m'; D=$'\033[2m'; G=$'\033[32m'; Y=$'\033[33m'; R=$'\033[31m'; Z=$'\033[0m'
 else
-  echo "  Mode: full (with AI)"
+  B=''; D=''; G=''; Y=''; R=''; Z=''
 fi
+STEP=0
+step()  { STEP=$((STEP + 1)); printf '\n  %s[%d/6]%s %s%s%s\n' "$D" "$STEP" "$Z" "$B" "$1" "$Z"; }
+info()  { printf '        %s\n' "$1"; }
+muted() { printf '        %s%s%s\n' "$D" "$1" "$Z"; }
+good()  { printf '        %s%s%s\n' "$G" "$1" "$Z"; }
+warn()  { printf '        %s%s%s\n' "$Y" "$1" "$Z"; }
+fail()  { printf '\n  %sX  %s%s\n\n' "$R" "$1" "$Z"; exit 1; }
+
+# %-63s pads by BYTES, so keep box contents ASCII — one em dash in here and
+# every line below it hangs three columns short.
+boxline() { printf '  %s│%s %-63s%s│%s\n' "$D" "$Z" "$1" "$D" "$Z"; }
+printf '\n  %s┌────────────────────────────────────────────────────────────────┐%s\n' "$D" "$Z"
+boxline "HQ - your classes, calendar, budget and habits in one place"
+boxline "Local-first: your data stays in one file on this machine."
+printf '  %s└────────────────────────────────────────────────────────────────┘%s\n' "$D" "$Z"
 
 # If this script is being run from inside a git clone (./install.sh) rather
 # than piped from curl, install THAT checkout in place — no re-download.
@@ -76,93 +60,111 @@ if [ -n "${BASH_SOURCE[0]:-}" ] && [ -f "${BASH_SOURCE[0]}" ]; then
     SKIP_DOWNLOAD=1
   fi
 fi
-echo "  Installing to: $HQ_DIR"
 
 # ---------------------------------------------------------------- download --
+step "Downloading HQ"
 if [ "$SKIP_DOWNLOAD" = "1" ]; then
-  echo "  Using this checkout (skipping download)."
+  info "Using this checkout: $HQ_DIR"
 else
-  echo "  Downloading HQ..."
+  info "Into: $HQ_DIR"
   mkdir -p "$HQ_DIR"
   curl -fsSL "https://codeload.github.com/$REPO/tar.gz/refs/heads/$BRANCH" \
-    | tar -xz --strip-components=1 -C "$HQ_DIR"
+    | tar -xz --strip-components=1 -C "$HQ_DIR" \
+    || fail "Download failed. Check your connection and re-run."
 fi
 
 # -------------------------------------------------------------------- node --
-# Use the system Node if it's 22.5+; otherwise fetch a portable Node 24 LTS
-# into $HQ_DIR/.node. Nothing outside $HQ_DIR is modified.
+step "Checking Node.js"
+# ASK THE RUNTIME, DON'T DO VERSION ARITHMETIC. HQ's database layer is Node's
+# own built-in SQLite, whose availability moved twice (added flagged in 22.5,
+# unflagged in 22.13 / 23.4) and whose feature set varies between builds. A
+# version comparison approved Node 23 on a Mac and the install then died mid-
+# build with a message about a Next.js page. Running the actual thing HQ needs
+# cannot be wrong in that way.
 node_ok() {
   command -v node >/dev/null 2>&1 || return 1
-  local v major minor
-  v="$(node --version)"           # vX.Y.Z
-  major="${v#v}"; major="${major%%.*}"
-  minor="${v#v*.}"; minor="${minor%%.*}"
-  [ "$major" -gt "$MIN_MAJOR" ] || { [ "$major" -eq "$MIN_MAJOR" ] && [ "$minor" -ge "$MIN_MINOR" ]; }
+  node -e 'const {DatabaseSync} = require("node:sqlite");
+           const d = new DatabaseSync(":memory:");
+           d.exec("CREATE TABLE t(a)"); d.close();' >/dev/null 2>&1
 }
 
 if [ -x "$HQ_DIR/.node/bin/node" ]; then
   export PATH="$HQ_DIR/.node/bin:$PATH"
 fi
 
-if ! node_ok; then
+if node_ok; then
+  good "Node $(node --version) can run HQ."
+else
+  if command -v node >/dev/null 2>&1; then
+    warn "Node $(node --version) can't run HQ's database layer."
+  else
+    info "Node.js isn't installed."
+  fi
   os="$(uname -s)"; arch="$(uname -m)"
   case "$os" in
     Darwin) plat="darwin" ;;
     Linux)  plat="linux" ;;
-    *) echo "  Unsupported OS: $os"; exit 1 ;;
+    *) fail "Unsupported OS: $os" ;;
   esac
   case "$arch" in
     arm64|aarch64) narch="arm64" ;;
     x86_64)        narch="x64" ;;
-    *) echo "  Unsupported CPU: $arch"; exit 1 ;;
+    *) fail "Unsupported CPU: $arch" ;;
   esac
-  echo "  Node.js 22.5+ not found — fetching a private copy (Node 24 LTS, ~50 MB)..."
+  info "Fetching a private copy of Node 24 LTS (~50 MB, into $HQ_DIR/.node)..."
+  muted "Nothing outside that folder is changed, and no sudo is needed."
   tarball="$(curl -fsSL "https://nodejs.org/dist/latest-v24.x/SHASUMS256.txt" \
     | grep -o "node-v[0-9.]*-$plat-$narch\.tar\.gz" | head -1)"
-  if [ -z "$tarball" ]; then
-    echo "  Could not resolve a Node 24 download for $plat-$narch."
-    echo "  Install Node 24 LTS from https://nodejs.org and re-run this installer."
-    exit 1
-  fi
+  [ -n "$tarball" ] || fail "Could not resolve a Node 24 download for $plat-$narch.
+     Install Node 24 LTS from https://nodejs.org and re-run this installer."
   rm -rf "$HQ_DIR/.node"
   mkdir -p "$HQ_DIR/.node"
   curl -fsSL "https://nodejs.org/dist/latest-v24.x/$tarball" \
     | tar -xz --strip-components=1 -C "$HQ_DIR/.node"
   export PATH="$HQ_DIR/.node/bin:$PATH"
+  node_ok || fail "The private Node still can't open a database. Please open an issue."
+  good "Node $(node --version) ready (private to HQ)."
 fi
-echo "  Node $(node --version) OK"
+
+cd "$HQ_DIR"
+
+# ------------------------------------------------------------------- brain --
+step "Choosing a brain"
+# Asked BEFORE the long install so the answer is given while someone is still
+# watching, and so a "no AI" answer never downloads an AI. The menu lives in
+# Node (scripts/ai-setup.mjs) so every installer on every platform shows the
+# same thing.
+#
+# < /dev/tty because stdin here is the SCRIPT ITSELF under
+# `bash -c "$(curl ...)"` — a read from it returns nothing, instantly. When
+# there is no terminal at all (CI, provisioning) the script defaults to `later`
+# rather than hanging or surprising anyone with a download.
+if [ -r /dev/tty ]; then
+  node scripts/ai-setup.mjs ask < /dev/tty
+else
+  node scripts/ai-setup.mjs ask
+fi
 
 # ------------------------------------------------------------ dependencies --
-cd "$HQ_DIR"
-echo "  Installing dependencies (first run takes a few minutes)..."
-npm install --no-audit --no-fund --loglevel=error
+step "Installing dependencies"
+muted "A few minutes the first time. Nothing here is AI — that comes next."
+npm install --no-audit --no-fund --loglevel=error || fail "npm install failed. Scroll up for the reason."
 
-echo "  Building HQ..."
-npm run build
+step "Building HQ"
+npm run build || fail "The build failed. Run 'npm run doctor' in $HQ_DIR — it names the cause."
 
-if [ "$HQ_MODE" = "lite" ]; then
-  # ----------------------------------------------------------------- lite --
-  # Write [agent] enabled = false, HQ's AI master switch: no agent, no voice,
-  # no brain, no model ever contacted, and the UI hides the agent surfaces
-  # instead of offering things that would refuse.
-  echo "  Lite mode: skipping Ollama and the AI packages."
-  node scripts/lite-mode.mjs on
+step "Setting up your brain"
+# Non-fatal on purpose: a failed model pull or a missing key must not undo a
+# working HQ. `npm run os:setup` re-runs just this part.
+if [ -r /dev/tty ]; then
+  node scripts/ai-setup.mjs apply < /dev/tty || warn "Brain setup skipped — run 'npm run os:setup' any time."
 else
-  # ----------------------------------------------------------- local model --
-  # HQ's free, FULLY LOCAL brain: Ollama. This installs it (brew on macOS, the
-  # official script on Linux) if needed, starts the server, and pulls the model
-  # sized to this machine's RAM — so the AI agent works out of the box with no
-  # account and nothing leaving the machine. Best effort and non-fatal: HQ still
-  # opens if it's skipped, and `npm run os:model` re-runs it any time. Prefer
-  # Claude/OpenAI/Gemini? A Claude Code login is picked up automatically; other
-  # providers are one edit in config/os.toml (see docs/SETUP.md).
-  echo "  Setting up the local AI model (Ollama)..."
-  node scripts/ollama-setup.mjs || echo "  (Local-model setup skipped; run 'npm run os:model' any time.)"
-  # Re-copying the repo replaced package.json, so a working voice or Claude
-  # setup would have been pruned by the npm install above. Put back exactly what
-  # this machine is configured for. No-op on a first install.
-  node scripts/ai-deps.mjs ensure || echo "  (Optional AI packages skipped.)"
+  node scripts/ai-setup.mjs apply || warn "Brain setup skipped — run 'npm run os:setup' any time."
 fi
+# Re-copying the repo replaced package.json, so a working voice or Claude setup
+# would have been pruned by the npm install above. Put back exactly what this
+# machine is configured for. No-op on a first install.
+node scripts/ai-deps.mjs ensure >/dev/null 2>&1 || true
 
 # ---------------------------------------------------------------- launcher --
 # A tiny wrapper script both launchers share. GUI-launched apps get a minimal
@@ -209,10 +211,8 @@ PLIST
       rm -rf "$iconset"
     ) || true
   fi
-  echo ""
-  echo "  Installed! Launching HQ — next time, open HQ from ~/Applications"
-  echo "  (or hit Cmd-Space and type HQ)."
-  open "$APP"
+  LAUNCH_NOTE="Open HQ from ~/Applications (or hit Cmd-Space and type HQ)."
+  LAUNCH_PATH="$APP"
 else
   # Linux: a menu entry (best-effort; launch with ~/HQ/.launcher/hq otherwise).
   desktop_dir="$HOME/.local/share/applications"
@@ -228,18 +228,26 @@ Icon=$HQ_DIR/electron/icon.png
 Terminal=false
 Categories=Office;
 DESKTOP
-  echo ""
-  echo "  Installed! Launching HQ — next time, open HQ from your app menu"
-  echo "  (or run $HQ_DIR/.launcher/hq)."
-  (nohup "$HQ_DIR/.launcher/hq" >/dev/null 2>&1 &)
+  LAUNCH_NOTE="Open HQ from your app menu (or run $HQ_DIR/.launcher/hq)."
+  LAUNCH_PATH="$desktop_dir/hq.desktop"
 fi
 
-if [ "$HQ_MODE" = "lite" ]; then
-  echo "  Running without the AI. Want it later? Open a terminal in $HQ_DIR"
-  echo "  and run: npm run os:model"
-else
-  echo "  The AI agent runs on a free local model; add Claude/OpenAI/Gemini any"
-  echo "  time (see docs/SETUP.md)."
+# ------------------------------------------------------------------- done --
+# The last thing on screen is where everything went. "Where did it install
+# stuff, and how do I get rid of it?" should never require reading the source.
+printf '\n  %s%s Installed.%s %s\n' "$G" "✓" "$Z" "$LAUNCH_NOTE"
+printf '\n  %sEverything HQ put on this machine:%s\n' "$B" "$Z"
+printf '    %-22s %s\n' "the app + your data" "$HQ_DIR"
+printf '    %-22s %s\n' "the launcher" "$LAUNCH_PATH"
+if [ -d "$HOME/.ollama" ]; then
+  printf '    %-22s %s\n' "local AI models" "$HOME/.ollama"
 fi
-echo "  Set your name and more in Settings."
-echo ""
+printf '\n    %sRemove all of it:%s  cd %s && ./uninstall.sh\n' "$D" "$Z" "$HQ_DIR"
+printf '    %sCheck the install:%s npm run doctor    %sChange the AI:%s npm run os:setup\n' "$D" "$Z" "$D" "$Z"
+printf '\n  Set your name in Settings. Have fun.\n\n'
+
+if [ "$(uname -s)" = "Darwin" ]; then
+  open "$APP"
+else
+  (nohup "$HQ_DIR/.launcher/hq" >/dev/null 2>&1 &)
+fi

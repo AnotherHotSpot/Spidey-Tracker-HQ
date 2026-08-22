@@ -12,6 +12,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'smol-toml';
 import { singleton } from '../runtime.js';
+import { setTomlScalar } from '../lib/toml-scalar.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 // HQ_OS_CONFIG lets a test (or an alternate profile) point at a different file
@@ -343,6 +344,17 @@ export const EDITABLE = {
   'agent.system.allow_exec':  { type: 'boolean', section: 'agent.system', key: 'allow_exec', danger: true },
   'agent.wit':                { type: 'int',     section: 'agent',        key: 'wit',   min: 0, max: 100 },
   'agent.depth':              { type: 'int',     section: 'agent',        key: 'depth', min: 0, max: 100 },
+  // WHICH BRAIN. Editable so the Settings > AI card can switch lanes without a
+  // terminal — the whole point of lite mode is that someone can install HQ
+  // with no AI and add one later. None of these can reach anything on their
+  // own: a provider still needs its credentials, and `agent.enabled` still
+  // has to be true. Free-text values are constrained below.
+  'llm.prefer':               { type: 'string',  section: 'llm',           key: 'prefer',      enum: ['subscription', 'api'] },
+  'llm.fallback.enabled':     { type: 'boolean', section: 'llm.fallback',  key: 'enabled' },
+  'llm.fallback.mode':        { type: 'string',  section: 'llm.fallback',  key: 'mode',        enum: ['auto', 'force'] },
+  'llm.fallback.provider':    { type: 'string',  section: 'llm.fallback',  key: 'provider',    enum: ['ollama', 'openai', 'gemini', 'custom'] },
+  'llm.fallback.model':       { type: 'string',  section: 'llm.fallback',  key: 'model' },
+  'llm.fallback.base_url':    { type: 'string',  section: 'llm.fallback',  key: 'base_url' },
   'voice.conversation_mode':  { type: 'boolean', section: 'voice',        key: 'conversation_mode' },
   // Lock screen. Safe to expose as a plain toggle because lockActive() ignores
   // `enabled` until something is actually enrolled — flipping this on with no
@@ -401,9 +413,22 @@ export function setConfigValue(path, value) {
     if (value < spec.min || value > spec.max) {
       throw new Error(`'${path}' must be between ${spec.min} and ${spec.max}.`);
     }
+  } else if (spec.type === 'string') {
+    if (typeof value !== 'string') throw new Error(`'${path}' must be text.`);
+    if (spec.enum && !spec.enum.includes(value)) {
+      throw new Error(`'${path}' must be one of: ${spec.enum.join(', ')}.`);
+    }
+    // setTomlScalar rewrites ONE whitespace-free token, so a value with a
+    // space, a quote or a # would write a line it could not read back. Model
+    // tags and endpoint URLs never need those characters.
+    if (!spec.enum && !/^[A-Za-z0-9._:@/-]{1,200}$/.test(value)) {
+      throw new Error(`'${path}' may only contain letters, digits and . _ : @ / -`);
+    }
   }
   applyInMemory(config, path, value);
-  const literal = spec.type === 'boolean' ? (value ? 'true' : 'false') : String(value);
+  const literal = spec.type === 'boolean' ? (value ? 'true' : 'false')
+    : spec.type === 'string' ? JSON.stringify(value)
+      : String(value);
   persist(spec.section, spec.key, literal);
   return { path, value };
 }
@@ -424,33 +449,5 @@ function persist(section, key, literal) {
   writeFileSync(tomlPath, setTomlScalar(text, section, key, literal), 'utf8');
 }
 
-// Surgically set `key = <literal>` inside `[section]`, preserving every other
-// line, the file's comments, and any inline comment on the target line. If the
-// key is absent it's inserted under the section; if the section is absent it's
-// appended. `literal` is the already-rendered scalar (`true`/`false`/an int).
-// Pure (takes + returns text) so it's unit-testable. Scalar values only — the
-// value token is a single non-space run, which every EDITABLE knob (bool/int)
-// is; it deliberately does NOT touch array/quoted values.
-export function setTomlScalar(text, section, key, literal) {
-  const lines = text.split(/\r?\n/);
-  const isHeader = (l) => /^\s*\[[^\]]+\]\s*$/.test(l);
-  const headerName = (l) => l.trim().replace(/^\[|\]$/g, '');
-  // capture: (1) `key = `  (2) the scalar value  (3) trailing spaces + optional # comment
-  const keyRe = new RegExp(`^(\\s*${key}\\s*=\\s*)([^\\s#]+)(\\s*(?:#.*)?)$`);
-
-  let secStart = -1;
-  for (let i = 0; i < lines.length; i++) {
-    if (isHeader(lines[i]) && headerName(lines[i]) === section) { secStart = i; break; }
-  }
-  if (secStart === -1) {
-    const gap = text === '' ? '' : (text.endsWith('\n') ? '\n' : '\n\n');
-    return `${text}${gap}[${section}]\n${key} = ${literal}\n`;
-  }
-  for (let i = secStart + 1; i < lines.length; i++) {
-    if (isHeader(lines[i])) break; // hit the next section without finding the key
-    const m = lines[i].match(keyRe);
-    if (m) { lines[i] = `${m[1]}${literal}${m[3] || ''}`; return lines.join('\n'); }
-  }
-  lines.splice(secStart + 1, 0, `${key} = ${literal}`);
-  return lines.join('\n');
-}
+// Re-exported so every existing importer (and config.test.js) keeps working.
+export { setTomlScalar };

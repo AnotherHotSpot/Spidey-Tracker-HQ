@@ -1,73 +1,76 @@
 #!/usr/bin/env bash
-# HQ bootstrap — macOS / Linux.
-#   ./setup.sh              ask whether to include the AI
-#   HQ_MODE=lite ./setup.sh no AI: no Ollama, no model download
-#   HQ_MODE=full ./setup.sh the AI included, no question asked
-# Checks Node 22.5+, offers to install it (brew / nvm hint) if missing,
-# installs dependencies, builds, and opens the app. Safe to re-run any time.
+# HQ bootstrap — macOS / Linux, run from inside a clone.
+#
+#   ./setup.sh                 ask which brain (if any) to use
+#   HQ_BRAIN=none ./setup.sh   no AI: nothing extra downloaded
+#   HQ_BRAIN=claude ./setup.sh your Claude account (one package, no model)
+#   HQ_BRAIN=ollama ./setup.sh the free local model (~5 GB, or 0 if installed)
+#
+# Checks that this machine's Node can actually run HQ, installs dependencies,
+# builds, sets up the brain you picked, and opens the app. Safe to re-run.
+#
+# For a machine with no Node at all, use install.sh instead — it brings its own.
 set -euo pipefail
-MIN_MAJOR=22
-MIN_MINOR=5
-HQ_MODE="${HQ_MODE:-}"
 
-echo ""
-echo "  HQ setup"
-echo "  --------"
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
+  B=$'\033[1m'; D=$'\033[2m'; G=$'\033[32m'; Y=$'\033[33m'; R=$'\033[31m'; Z=$'\033[0m'
+else
+  B=''; D=''; G=''; Y=''; R=''; Z=''
+fi
+STEP=0
+step()  { STEP=$((STEP + 1)); printf '\n  %s[%d/5]%s %s%s%s\n' "$D" "$STEP" "$Z" "$B" "$1" "$Z"; }
+info()  { printf '        %s\n' "$1"; }
+muted() { printf '        %s%s%s\n' "$D" "$1" "$Z"; }
+good()  { printf '        %s%s%s\n' "$G" "$1" "$Z"; }
+warn()  { printf '        %s%s%s\n' "$Y" "$1" "$Z"; }
+fail()  { printf '\n  %sX  %s%s\n\n' "$R" "$1" "$Z"; exit 1; }
 
+printf '\n  %sHQ setup%s\n  %s--------%s\n' "$B" "$Z" "$D" "$Z"
+
+step "Checking Node.js"
+# What HQ needs is not a version number but a working node:sqlite — see the
+# long note in install.sh. Node 24 LTS is the recommendation; 22.16+ also works.
 node_ok() {
   command -v node >/dev/null 2>&1 || return 1
-  local v major minor
-  v="$(node --version)"           # vX.Y.Z
-  major="${v#v}"; major="${major%%.*}"
-  minor="${v#v*.}"; minor="${minor%%.*}"
-  [ "$major" -gt "$MIN_MAJOR" ] || { [ "$major" -eq "$MIN_MAJOR" ] && [ "$minor" -ge "$MIN_MINOR" ]; }
+  node -e 'const {DatabaseSync} = require("node:sqlite");
+           const d = new DatabaseSync(":memory:");
+           d.exec("CREATE TABLE t(a)"); d.close();' >/dev/null 2>&1
 }
 
-if ! node_ok; then
+if node_ok; then
+  good "Node $(node --version) can run HQ."
+else
   if command -v node >/dev/null 2>&1; then
-    echo "  Found Node $(node --version) — HQ needs ${MIN_MAJOR}.${MIN_MINOR}+ (24 LTS recommended)."
+    warn "Node $(node --version) can't run HQ's database layer (node:sqlite)."
   else
-    echo "  Node.js is not installed."
+    warn "Node.js is not installed."
   fi
   if command -v brew >/dev/null 2>&1; then
-    read -r -p "  Install Node.js with Homebrew now? [Y/n] " answer
+    read -r -p "        Install Node.js 24 with Homebrew now? [Y/n] " answer
     if [ -z "$answer" ] || [[ "$answer" =~ ^[Yy] ]]; then
-      brew install node
+      brew install node@24 || brew install node
+      node_ok || fail "Node still can't run HQ. Install Node 24 LTS from https://nodejs.org."
     else
-      echo "  Install Node.js 24 LTS from https://nodejs.org and re-run ./setup.sh."
-      exit 1
+      fail "Install Node 24 LTS from https://nodejs.org and re-run ./setup.sh."
     fi
   else
-    echo "  Install Node.js 24 LTS from https://nodejs.org (or via nvm: 'nvm install 24')"
-    echo "  and re-run ./setup.sh."
-    exit 1
+    fail "Install Node 24 LTS from https://nodejs.org (or 'nvm install 24') and re-run.
+     Or use install.sh, which brings its own private copy of Node."
   fi
 fi
 
-echo "  Node $(node --version) OK"
+step "Choosing a brain"
+# Asked up front so the rest can run unattended. Same menu as every other
+# installer — it lives in scripts/ai-setup.mjs, not duplicated per platform.
+node scripts/ai-setup.mjs ask
 
-# Run from a real terminal here (not piped from curl like install.sh), so a
-# plain `read` works. Default stays full when there is nothing to prompt on.
-if [ "$HQ_MODE" != "lite" ] && [ "$HQ_MODE" != "full" ]; then
-  if [ -t 0 ]; then
-    read -r -p "  Include the AI assistant? Installs Ollama + a local model, ~5 GB. [Y/n] " answer
-    case "$answer" in [Nn]*) HQ_MODE="lite" ;; *) HQ_MODE="full" ;; esac
-  else
-    HQ_MODE="full"
-  fi
-fi
+step "Installing dependencies"
+muted "A few minutes the first time. None of this is AI."
+npm install --no-audit --no-fund || fail "npm install failed. Scroll up for the reason."
 
-echo "  Installing dependencies (first run takes a few minutes)..."
-npm install --no-audit --no-fund
+step "Setting up your brain"
+node scripts/ai-setup.mjs apply || warn "Brain setup skipped — run 'npm run os:setup' any time."
+node scripts/ai-deps.mjs ensure >/dev/null 2>&1 || true
 
-if [ "$HQ_MODE" = "lite" ]; then
-  echo "  Lite mode: no AI. Add it later with 'npm run os:model'."
-  node scripts/lite-mode.mjs on
-else
-  echo "  Setting up the local AI model (Ollama) — free, fully local..."
-  node scripts/ollama-setup.mjs || echo "  (Local-model setup skipped; run 'npm run os:model' any time.)"
-  node scripts/ai-deps.mjs ensure || echo "  (Optional AI packages skipped.)"
-fi
-
-echo "  Building and launching HQ..."
-npm run app
+step "Building and launching HQ"
+npm run app || fail "The build failed. Run 'npm run doctor' — it names the cause."

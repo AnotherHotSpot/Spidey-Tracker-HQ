@@ -494,6 +494,9 @@ export const STEPS = [
   // ---- HQ/OS control plane ----------------------------------------------------------
   { name: 'os.health', method: 'GET', path: '/api/os/health' },
   { name: 'os.config', method: 'GET', path: '/api/os/config' },
+  // GET only: the POST rewrites config/os.toml, and this suite runs against the
+  // real one. Switching lanes is covered by backend/test/llm-lane.test.js.
+  { name: 'os.llm', method: 'GET', path: '/api/os/llm' },
   { name: 'os.protocols', method: 'GET', path: '/api/os/protocols' },
   { name: 'os.usage', method: 'GET', path: '/api/os/usage/summary' },
   { name: 'os.vault.status', method: 'GET', path: '/api/os/vault/status' },
