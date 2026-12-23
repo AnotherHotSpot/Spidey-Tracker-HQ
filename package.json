@@ -1,6 +1,6 @@
 {
   "name": "hq",
-  "version": "1.6.0",
+  "version": "1.6.1",
   "private": true,
   "type": "module",
   "description": "HQ — local-first single-user life manager (classes, calendar, budget, tasks, habits, attendance, résumé) with an optional local-AI voice agent",

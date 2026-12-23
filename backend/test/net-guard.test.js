@@ -2,7 +2,7 @@
 // class get refused? These are pure decisions over (host, origin) — no server.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { guardRequest, hostnameOf } from '../net-guard.js';
+import { guardApi, guardRequest, hostnameOf } from '../net-guard.js';
 
 // A fixed allowlist standing in for "this machine": loopback + one LAN IP.
 const allow = new Set(['localhost', '127.0.0.1', '::1', '192.168.1.50']);
@@ -61,6 +61,28 @@ test('cross-origin WebSocket upgrade is refused', () => {
 
 test('an unparseable Origin never matches', () => {
   assert.equal(ok({ host: 'localhost:8787', origin: 'http://[malformed', method: 'POST' }), false);
+});
+
+test('the same host on another port is cross-origin (another local web server)', () => {
+  assert.equal(ok({ host: 'localhost:8787', origin: 'http://localhost:9999', method: 'POST' }), false);
+  assert.equal(ok({ host: 'localhost:8787', origin: 'http://127.0.0.1:3000', method: 'UPGRADE' }), false);
+  assert.equal(ok({ host: 'localhost:8787', origin: 'http://localhost:8787', method: 'POST' }), true);
+  assert.equal(ok({ host: 'localhost', origin: 'http://localhost', method: 'POST' }), true);
+  assert.equal(ok({ host: 'localhost', origin: 'https://localhost', method: 'POST' }), true, 'behind an https address');
+  assert.equal(ok({ host: 'localhost:8787', origin: 'https://localhost', method: 'POST' }), false);
+});
+
+test('/api/ answers HQ and plain programs, never another web page', () => {
+  // A link, a picture or a frame on some page is a GET with no Origin, so the
+  // rule above lets it by. This is what stops it (the camera proxy hole, v1.6.1).
+  const from = (site, more) => guardApi({ headers: { ...(site !== undefined && { 'sec-fetch-site': site }), ...more } }).ok;
+  assert.ok(from('same-origin'));
+  assert.ok(from('none', { 'sec-fetch-mode': 'navigate' }), 'a typed address');
+  assert.equal(from('none', { 'sec-fetch-mode': 'no-cors' }), false, 'the browser itself, for a certificate on another page');
+  assert.equal(from('none', { 'sec-fetch-mode': 'navigate', 'sec-purpose': 'prefetch' }), false, 'loaded ahead of time');
+  assert.equal(from('none'), false);
+  assert.ok(from(undefined), 'curl, the tests, the launch probe');
+  for (const site of ['cross-site', 'same-site', 'same-origin, cross-site', '']) assert.equal(from(site), false, site);
 });
 
 test('a missing Host is refused (no header to trust)', () => {

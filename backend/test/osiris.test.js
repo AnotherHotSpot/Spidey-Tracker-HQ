@@ -21,7 +21,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { validateHost, parseIPv4, isRateLimited } from '../osiris/ssrf-guard.js';
-import { runScan, SCAN_TYPES, WITHHELD_TYPES } from '../osiris/scan.js';
+import { runScan, whoisQuery, SCAN_TYPES, WITHHELD_TYPES } from '../osiris/scan.js';
 
 const HQ = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
@@ -40,6 +40,8 @@ test('guard refuses loopback, private, link-local and reserved literals', async 
     '255.255.255.255',
     '::1',              // IPv6 loopback
     '::ffff:127.0.0.1', // IPv4-mapped loopback
+    '0:0:0:0:0:0:0:1', '0000::0001', '0:0:0:0:0:ffff:7f00:1', // the same two, spelled out
+    '64:ff9b:0:0:0:0:7f00:1', // loopback through NAT64, spelled out
     'fd00::1',          // unique-local
     'fe80::1',          // link-local
   ];
@@ -87,6 +89,17 @@ test('scanner refuses every withheld scan type', async () => {
 
 test('scanner refuses unknown scan types', async () => {
   await assert.rejects(() => runScan('rm-rf', 'example.com'), (e) => e.status === 400);
+});
+
+test('scanner does not follow a target, or a WHOIS answer, back to this PC', async (t) => {
+  const asked = [];
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    asked.push(String(url));
+    return new Response(null, { status: 302, headers: { location: 'http://127.0.0.1:8787/api/state' } });
+  });
+  for (const type of ['headers', 'tech']) await assert.rejects(() => runScan(type, '8.8.8.8'), /blocked target/, type);
+  assert.deepEqual(asked, ['https://8.8.8.8', 'https://8.8.8.8']);
+  await assert.rejects(() => whoisQuery('127.0.0.1', 'example.com'), /WHOIS server refused/);
 });
 
 test('scanner runs the SSRF guard before any socket opens', async () => {

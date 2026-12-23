@@ -19,9 +19,10 @@
 //   • Every entry point runs validateHost() from lib/osiris/ssrf-guard.ts BEFORE
 //     a socket is opened. That guard canonicalises the input and resolves names
 //     first, so 127.0.0.1, 2130706433, ::1, 169.254.169.254, *.internal, and a
-//     public name that DNS-rebinds to a private answer are all refused. HQ binds
+//     public name that resolves to a private address are all refused. HQ binds
 //     loopback, so without this the scanner would be a tidy way to map the
-//     user's own LAN.
+//     user's own LAN. Known limit: a name whose owner changes the DNS answer
+//     between this check and the connection a moment later is not caught.
 //   • The scan-type allowlist is closed. Upstream deliberately withheld `deep`
 //     (65k ports), `banner`, `ports` (arbitrary ranges) and `traceroute`; they
 //     stay withheld here.
@@ -31,7 +32,7 @@
 import net from 'node:net';
 import tls from 'node:tls';
 import dns from 'node:dns/promises';
-import { validateHost } from './ssrf-guard.js';
+import { safeFetch, validateHost } from './ssrf-guard.js';
 
 // ── Bounds ──────────────────────────────────────────────────────────────────
 
@@ -206,9 +207,10 @@ const SECURITY_HEADERS = [
 
 async function scanHeaders(host) {
   const url = /^https?:\/\//i.test(host) ? host : `https://${host}`;
-  const res = await fetch(url, {
+  // safeFetch: the target may answer with a redirect to this PC or the home network.
+  const res = await safeFetch(url, {
     method: 'GET',
-    redirect: 'follow',
+    maxRedirects: 10,
     signal: AbortSignal.timeout(HTTP_TIMEOUT_MS),
     headers: { 'User-Agent': 'OSIRIS-Recon/1.0' },
   }).catch((e) => { throw new ScanError(`HTTP request failed: ${e.message}`, 502); });
@@ -315,8 +317,8 @@ const TECH_SIGNATURES = [
 
 async function scanTech(host) {
   const url = /^https?:\/\//i.test(host) ? host : `https://${host}`;
-  const res = await fetch(url, {
-    redirect: 'follow',
+  const res = await safeFetch(url, {
+    maxRedirects: 10,
     signal: AbortSignal.timeout(HTTP_TIMEOUT_MS),
     headers: { 'User-Agent': 'OSIRIS-Recon/1.0' },
   }).catch((e) => { throw new ScanError(`HTTP request failed: ${e.message}`, 502); });
@@ -360,7 +362,10 @@ async function scanTech(host) {
 }
 
 /** WHOIS over TCP :43, following one registry referral. */
-function whoisQuery(server, query, timeout = 8000) {
+async function whoisQuery(server, query, timeout = 8000) {
+  // Every server after the first is named by the one before it.
+  const { ok, reason } = await validateHost(server);
+  if (!ok) throw new ScanError(`WHOIS server refused: ${reason}`, 502);
   return new Promise((resolve, reject) => {
     const socket = net.createConnection(43, server);
     let data = '';
@@ -659,4 +664,4 @@ export async function runScan(type, target) {
   };
 }
 
-export { ScanError };
+export { ScanError, whoisQuery };

@@ -27,7 +27,7 @@ import './backend/os/db.js';
 import { attachOsWebSocket } from './backend/os/ws.js';
 import { startScheduler } from './backend/lib/scheduler.js';
 import { startupBackup } from './backend/lib/backup.js';
-import { guardHttp } from './backend/net-guard.js';
+import { guardApi, guardHttp } from './backend/net-guard.js';
 import { isLocked, touchActivity } from './backend/os/lock.js';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
@@ -108,7 +108,27 @@ const server = createServer((req, res) => {
     res.setHeader('content-type', 'application/json; charset=utf-8');
     return res.end(JSON.stringify({ error: verdict.reason }));
   }
+  // "//" is no address, and parsing it throws: one bad link must not cost the server.
+  if (!URL.canParse(req.url, 'http://localhost')) {
+    res.statusCode = 400;
+    return res.end();
+  }
   const { pathname } = new URL(req.url, 'http://localhost');
+
+  if (pathname.startsWith('/api/')) {
+    // An /api answer is data, never a page of HQ. Several routes pass on what
+    // another site sent, and that must not run as HQ if a browser is made to
+    // open it: `sandbox` gives such a document no scripts and no origin.
+    res.setHeader('Content-Security-Policy', 'sandbox');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    // Only HQ's own pages (and programs that are not browsers) may ask.
+    const asker = guardApi(req);
+    if (!asker.ok) {
+      res.statusCode = asker.code;
+      res.setHeader('content-type', 'application/json; charset=utf-8');
+      return res.end(JSON.stringify({ error: asker.reason }));
+    }
+  }
 
   // Second gate: the lock screen. Enforced HERE, on the server, rather than by
   // the React overlay alone — an overlay is a picture of a lock, and anything
@@ -170,7 +190,6 @@ server.listen(PORT, HOST, () => {
   import('./backend/os/config.js').then(({ getOsConfig }) => {
     const c = getOsConfig();
     const sys = c.agent.system;
-    const scoutSandboxed = c.agent.scout?.os_sandbox !== false;
     // Lite mode is a whole posture of its own — say so plainly rather than
     // printing a row of "off"s that look like a misconfiguration.
     if (c.agent.enabled === false) {
@@ -180,7 +199,6 @@ server.listen(PORT, HOST, () => {
     }
     console.log(
       `  posture: voice ${c.voice.enabled ? 'on' : 'off'} · web ${c.agent.web.enabled ? 'on' : 'off'}` +
-        (c.agent.web.enabled ? ` (scout sandbox ${scoutSandboxed ? 'ON' : 'off'})` : '') +
         ` · system ${sys.enabled ? 'ON' : 'off'}` +
         (sys.enabled ? ` (write ${sys.allow_write ? 'ON' : 'off'}, exec ${sys.allow_exec ? 'ON' : 'off'})` : '') +
         (c.protocols?.deadman?.enabled

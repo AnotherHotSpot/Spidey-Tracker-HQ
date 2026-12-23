@@ -77,7 +77,11 @@ function ipv4InBlocked(ip) {
 }
 
 function ipv6InBlocked(ip) {
-  const lower = ip.toLowerCase().replace(/^\[/, '').replace(/\]$/, '');
+  // The prefixes below know the short form only, and 0:0:0:0:0:0:0:1 is ::1 too.
+  // The URL parser writes every spelling the same way; what it cannot read
+  // (an address with a zone, fe80::1%5) is no target.
+  let lower;
+  try { lower = new URL(`http://[${ip.replace(/^\[|\]$/g, '')}]/`).hostname.slice(1, -1); } catch { return true; }
   // Exact-match singletons first
   if (lower === '::' || lower === '::1') return true;
   for (const prefix of IPV6_BLOCK_PREFIXES) {

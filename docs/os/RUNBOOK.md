@@ -186,7 +186,7 @@ so you always know what's armed; enabling `exec` prints an extra warning.
 
 **Or flip them from the UI — Spidey Settings.** The `/os/fetchers` tab
 ("Spidey Settings" in the sidebar, OS group) shows every capability as a live
-switch: web/research, the Scout sandbox, and system access (read / write / exec).
+switch: web/research and system access (read / write / exec).
 Changes save to `config/os.toml` (comments preserved) and take effect on Spidey's
 **next turn** — no restart, because the gates read config fresh each turn. Arming
 **command exec** requires an explicit in-UI confirm (the API refuses to arm it
@@ -212,20 +212,9 @@ things aside, never destroys.
 - **The taint wall:** if a conversation ingests raw web content it loses system
   access for the rest of that conversation. Normal web *research* goes through
   the isolated **Scout** and does NOT taint — so research + file work coexist.
-- **The Scout runs OS-sandboxed** (`[agent.scout] os_sandbox`, on by default).
-  The web-facing child that parses raw pages is launched under Node's Permission
-  Model, so it can read only its own code + the Claude login, write only temp,
-  and cannot spawn processes — a hijacked Scout can't read `hq.db`/the vault or
-  drop a payload. The boot posture line shows `web on (scout sandbox ON)`. This
-  is runtime-enforced, not a kernel sandbox — see THREAT_MODEL Threat 6 for the
-  honest limit (a native engine exploit would bypass it; AppContainer/VM is the
-  stronger unbuilt tier). Turn it off only if a Node/SDK change needs a wider
-  grant and the Scout stops working:
-
-  ```toml
-  [agent.scout]
-  os_sandbox = false   # escape hatch — disables the --permission confinement
-  ```
+- **The Scout has two tools, web search and page reading, and nothing else**, and
+  none of HQ's secrets in its environment. A hijacked Scout has no file, shell or
+  messaging tool to use. (See THREAT_MODEL Threat 6, control 8, for the limit.)
 - Everything is audited: `GET /api/os/events?source=system` (or `/os/events`).
 
 **Kill switch:** flip `enabled = false` (or just `allow_exec = false`) and

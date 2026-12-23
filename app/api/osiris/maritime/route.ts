@@ -265,7 +265,7 @@ export async function GET() {
 
     return {
       ...port,
-      volume: `${port.volume} | LIVE: ${nearbyCount} (WAITING: ${waitingCount})`,
+      volume: `${port.volume ?? 'n/a'} | LIVE: ${nearbyCount} (WAITING: ${waitingCount})`,
       congestion: congestionStatus,
       dwell_time: estDwellTime
     };

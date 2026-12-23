@@ -57,6 +57,11 @@ const nextConfig = {
   // own them at boot — worth doing, but it touches DB init and deserves its own
   // change rather than riding along with the migration.
   experimental: { cpus: 1 },
+
+  // Next's picture helper (/_next/image) stays off. HQ uses no next/image, and
+  // the helper fetches the address it is given INSIDE the server, past every
+  // gate in server.js. Off, it answers 404 (web-boundary.test.js).
+  images: { unoptimized: true },
 };
 
 export default nextConfig;

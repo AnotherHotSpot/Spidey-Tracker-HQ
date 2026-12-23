@@ -136,16 +136,6 @@ max_uses_per_turn = 6
 # block_domains = ["example-spam.com"]
 # scout_model = ""   # model for the web-only Scout sub-agent (empty = main model)
 
-# The Scout is the web-facing plane. With os_sandbox on (default), the child
-# process that parses raw web content runs under Node's Permission Model: it can
-# read only its own code + the Claude login, write only temp, and cannot spawn
-# processes or worker threads — so a hijacked Scout can't read your data or drop
-# a payload. Runtime-enforced, not a kernel sandbox (see THREAT_MODEL Threat 6).
-# Turn off ONLY if a Node/SDK change makes the Scout need a wider grant.
-[agent.scout]
-os_sandbox = true
-
-
 # System access — Jarvis reaching your actual machine (files, apps, commands).
 # Layered gates: this master switch, plus allow_write / allow_exec below, plus
 # the kernel refuses ALL of these the moment a conversation has touched the web

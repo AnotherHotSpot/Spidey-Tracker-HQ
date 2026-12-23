@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { safeFetch } from '@/lib/osiris/ssrf-guard';
 
 /**
  * OSIRIS — ArcGIS Public Data Integration
@@ -122,7 +123,8 @@ export async function GET(request: NextRequest) {
         params.set('geometry', bbox);
       }
 
-      const res = await fetch(`${serviceUrl}?${params.toString()}`, {
+      // The address comes from the public catalog, where anyone can list one.
+      const res = await safeFetch(`${serviceUrl}?${params.toString()}`, {
         signal: AbortSignal.timeout(20000),
       });
 

@@ -328,7 +328,10 @@ what is installed where, and reports which brain HQ can actually reach.
 - Raw microphone audio is processed in memory and never written to disk.
 - HQ has no login (it's single-user and local), so it guards its own boundary:
   a built-in **Origin/Host check** blocks cross-site requests (CSRF),
-  cross-origin WebSockets, and DNS-rebinding. Full analysis in
+  cross-origin WebSockets, and DNS-rebinding, and only HQ's own pages may call
+  its API. **Update to v1.6.1 or later:** before it, a web page you visited while
+  HQ was running could run a program on your computer through the map's camera
+  proxy. Full analysis in
   [`docs/os/THREAT_MODEL.md`](docs/os/THREAT_MODEL.md).
 - Agent safety: mutating tools require confirmation by default; dangerous
   capabilities (shell access, self-modification) are off by default and gated

@@ -8,6 +8,9 @@
 //     the Host header's hostname must be one of ours,
 //     AND (there is no Origin header, or its hostname is one of ours).
 //
+// (Requests for /api/ pass one more arm, guardApi() below, for the plain GETs
+// that carry no Origin at all.)
+//
 // Why that one rule covers three attacks:
 //
 //   • CSRF — a POST from evil.com carries `Origin: https://evil.com` (browsers
@@ -104,6 +107,9 @@ const stripBrackets = (h) => (h.startsWith('[') && h.endsWith(']') ? h.slice(1, 
 
 const isOurs = (hostname, allow) => Boolean(hostname) && allow.has(hostname);
 
+/** The port an address names, '' for its scheme's own. */
+const portOf = (url) => (URL.canParse(url) ? new URL(url).port : '\0');
+
 /**
  * Decide one request. `method` matters only for the error text — the rule is
  * the same for every method, because rebinding turns a GET into an attack too.
@@ -118,7 +124,37 @@ export function guardRequest({ host, origin, method = 'GET' }, allow = currentAl
   if (origin != null && origin !== '' && !isOurs(hostnameOf(origin), allow)) {
     return { ok: false, code: 403, reason: `Cross-origin ${method} refused (origin not recognized).` };
   }
+  // Same host, other port: a page served by some other local web server (a dev
+  // server, another app) is a different origin and gets no say over HQ. A Host
+  // header has no scheme, so the Origin's says what a missing port means: an https
+  // address in front of HQ (Tailscale's) names none in either.
+  if (origin != null && origin !== '' && portOf(origin) !== portOf(`${String(origin).split('://')[0]}://${host}`)) {
+    return { ok: false, code: 403, reason: `Cross-origin ${method} refused (origin port).` };
+  }
   return { ok: true };
+}
+
+/**
+ * Third arm, for /api/ only: did one of HQ's own pages ask, or some other page?
+ *
+ * The rule above cannot tell. A link, a picture or a frame on another web page
+ * sends a plain GET with no Origin, so it used to reach every GET route. The
+ * browser names the asker in Sec-Fetch-Site, which no page can leave out: HQ's own
+ * pages send `same-origin`, a typed address or a bookmark `none`. But `none` also
+ * marks what the browser fetches by itself on another page's account (the address
+ * inside a certificate, a page loaded ahead of time), so it only counts when the
+ * user is going there: Sec-Fetch-Mode `navigate`, and no Sec-Purpose.
+ * Programs that are not browsers send nothing and pass, as before. Browsers
+ * also leave it out over plain http to a LAN address, so with HQ_HOST opened to
+ * the network this arm covers this PC only.
+ *
+ * Not for pages: opening HQ itself from a link somewhere else is harmless.
+ */
+export function guardApi(req) {
+  const site = req.headers['sec-fetch-site'];
+  if (site === undefined || site === 'same-origin') return { ok: true };
+  if (site === 'none' && req.headers['sec-fetch-mode'] === 'navigate' && !req.headers['sec-purpose']) return { ok: true };
+  return { ok: false, code: 403, reason: 'Another web page asked for this; only HQ may.' };
 }
 
 /** HTTP entry point: reads headers off a node req. */

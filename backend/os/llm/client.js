@@ -41,7 +41,6 @@ import { parse as parseToml } from 'smol-toml';
 import { db } from '../db.js';
 import { getOsConfig } from '../config.js';
 import { TOOLS } from '../agent/tools.js';
-import { scoutSandboxEnv } from '../agent/sandbox.js';
 import { emit } from '../events.js';
 import {
   runFallbackTurn,
@@ -199,9 +198,15 @@ function checkCreds() {
   );
 }
 
-// subscription mode: hide the API key from the spawned agent so the login wins
+// What the Claude program sees: HQ's environment without its secrets (anything
+// named like a password, token or key), plus Claude's own settings. In
+// subscription mode the API key stays hidden from it too, so the login wins. Its
+// scheduler is off: a job written into this folder's .claude would otherwise
+// run inside HQ's next session, unasked.
 function agentEnv() {
-  const env = { ...process.env };
+  const env = Object.fromEntries(Object.entries(process.env)
+    .filter(([k]) => /^(CLAUDE|ANTHROPIC)_/i.test(k) || !/PASS|SECRET|TOKEN|API_?KEY/i.test(k)));
+  env.CLAUDE_CODE_DISABLE_CRON = '1';
   if (billingMode() === 'subscription') delete env.ANTHROPIC_API_KEY;
   return env;
 }
@@ -528,6 +533,12 @@ async function runClaudeAgentTurn({
         resume: resume || undefined,
         cwd: root,
         settingSources: [], // no CLAUDE.md / user settings bleed into HQ/OS
+        // None of the Claude program's own tools (HQ's arrive over MCP, below, and
+        // are not affected). An allow-list, because the deny-list further down
+        // misses whatever a new version adds: until v1.6.1 it left scheduling a
+        // prompt and messaging other Claude sessions open, and those two run
+        // without asking canUseTool.
+        tools: [],
         mcpServers: plain ? {} : { [HQ_SERVER]: buildHqServer(sessionTag, () => ({ onToolStart, trace })) },
         // allowedTools PRE-APPROVES (skips canUseTool). Read tools only —
         // mutate + system tools must hit the kernel's confirmation/taint gate.
@@ -734,6 +745,7 @@ class WarmClaudeSession {
         systemPrompt: stable, // dynamic context rides the user message instead
         cwd: root,
         settingSources: [],
+        tools: [], // as on the cold lane
         // buildHqServer() calls SDK helpers; an injected transport has no SDK
         // to call them with, and no use for the result.
         mcpServers: this._injected ? {} : { [HQ_SERVER]: buildHqServer(this.sessionTag, () => this.currentTurn) },
@@ -1058,6 +1070,7 @@ async function runClaudeOneShot({ prompt, system, sessionTag, purpose = 'osiris'
         systemPrompt: system,
         cwd: root,
         settingSources: [],
+        tools: [], // as above: the prompt can carry text from anywhere
         mcpServers: {},
         allowedTools: [],
         disallowedTools: [
@@ -1114,6 +1127,7 @@ export async function runForgeTurn({ prompt, sessionTag, canUseTool, onText }) {
         systemPrompt: FORGE_SYSTEM,
         cwd: root,
         settingSources: [],
+        tools: ['Read', 'Edit', 'Write', 'Glob', 'Grep', 'Bash'], // an allow-list, as above
         mcpServers: {},   // no HQ data tools — the Forge edits code, nothing else
         allowedTools: [], // EVERY tool call goes through canUseTool (forgeGate)
         disallowedTools: ['WebFetch', 'WebSearch', 'Task', 'SlashCommand', 'NotebookEdit'],
@@ -1196,6 +1210,7 @@ export async function runScoutTurn({ prompt, sessionTag, canUseTool }) {
         systemPrompt: SCOUT_SYSTEM,
         cwd: root,
         settingSources: [],
+        tools: ['WebSearch', 'WebFetch'], // an allow-list, as above: all a page could talk it into
         mcpServers: {},        // NO HQ tools — the Scout cannot touch data or the machine
         allowedTools: [],      // web tools still hit canUseTool for caps + domain gating
         // everything EXCEPT WebSearch / WebFetch is off
@@ -1205,16 +1220,7 @@ export async function runScoutTurn({ prompt, sessionTag, canUseTool }) {
         ],
         permissionMode: 'default',
         canUseTool: canUseTool ? (name, input, opts) => canUseTool(name, input, opts) : undefined,
-        // Phase 5: OS-level isolation. The SDK runs this turn by spawning a node
-        // CLI child (where WebSearch/WebFetch parse raw web bytes); NODE_OPTIONS
-        // puts THAT child under Node's Permission Model so a hijacked Scout can't
-        // read the user's data, write outside temp, or spawn a process. Applied
-        // to the Scout ONLY — the orchestrator's child needs the parent's HQ
-        // tools and is left unconstrained. Escape hatch: [agent.scout] os_sandbox.
-        env: scoutSandboxEnv(agentEnv(), {
-          enabled: cfg.agent.scout?.os_sandbox !== false,
-          repoRoot: root,
-        }),
+        env: agentEnv(),
       },
     });
     for await (const msg of q) {

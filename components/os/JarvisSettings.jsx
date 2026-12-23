@@ -220,10 +220,6 @@ export default function JarvisSettings() {
             desc={`Look things up online through the quarantined Scout, which returns only validated facts. Cap ${cfg.web.max_uses_per_turn} fetches/turn.`}>
             <Switch checked={cfg.web.enabled} disabled={busy} onChange={(v) => setKey('agent.web.enabled', v)} />
           </Row>
-          <Row name="Sandbox the Scout process"
-            desc="Runs the web-facing process under Node’s Permission Model so a hostile page can’t read your files or spawn anything. Recommended.">
-            <Switch checked={cfg.scout.os_sandbox} disabled={busy} onChange={(v) => setKey('agent.scout.os_sandbox', v)} />
-          </Row>
         </div>
 
         {/* Files & system */}

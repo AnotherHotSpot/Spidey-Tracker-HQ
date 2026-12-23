@@ -770,7 +770,7 @@ export const TOOLS = [
     name: 'research',
     access: 'read',
     description:
-      'Look something up on the web. Runs a sandboxed research sub-agent (the Scout) that browses for you and ' +
+      'Look something up on the web. Runs an isolated research sub-agent (the Scout) that browses for you and ' +
       'returns facts with sources — it cannot touch your data or computer, and using it does NOT lock your system ' +
       'access. Use for current events or external information the user\'s own data can\'t answer. Cite the sources it returns.',
     input_schema: strict({ query: { type: 'string', description: 'What to look up.' } }, ['query']),

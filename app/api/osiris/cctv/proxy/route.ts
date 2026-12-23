@@ -1,133 +1,55 @@
 import { NextRequest, NextResponse } from 'next/server';
-import https from 'https';
-import http from 'http';
-import { execSync } from 'child_process';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 15;
 
 /**
- * CCTV image proxy — bypasses CORS / hotlink protection on camera CDNs.
- * Whitelisted domains only to prevent open-proxy abuse.
+ * CCTV picture proxy: one webcam CDN shows its pictures only to its own pages,
+ * so HQ's server fetches them for the map.
+ *
+ * The address arrives in the request, so whoever can send HQ a request picks
+ * it. Until v1.6.1 this route pasted that address into a shell command line
+ * (CWE-78) and handed back whatever page came out: a link on any web site could
+ * run a program on this PC, and a framed camera page could act as HQ. So: one
+ * site, https, no redirects, no shell, and nothing but a picture comes back.
+ * Another camera source that needs this gets its own line here, never a
+ * looser rule. web-boundary.test.js keeps shells out of every route.
  */
-const ALLOWED_HOSTS = [
-  'cdn.skylinewebcams.com',
-  'cdn2.skylinewebcams.com',
-  's3-eu-west-1.amazonaws.com',
-  'voyage.aprr.fr',
-  'thb.gov.tw',
-];
-
-// THB servers send non-standard HTTP headers that Node's strict parser rejects.
-// These need special handling via curl fallback.
-const LENIENT_HOSTS = ['thb.gov.tw'];
-
-function isAllowed(hostname: string): boolean {
-  return ALLOWED_HOSTS.some(h => hostname === h || hostname.endsWith('.' + h));
-}
-
-function needsLenientParsing(hostname: string): boolean {
-  return LENIENT_HOSTS.some(h => hostname === h || hostname.endsWith('.' + h));
-}
-
-/** Standard proxy for well-behaved servers */
-function proxyFetch(url: string, referer: string): Promise<{ status: number; contentType: string; data: Buffer }> {
-  return new Promise((resolve, reject) => {
-    const parsed = new URL(url);
-    const isHttps = parsed.protocol === 'https:';
-    const mod = isHttps ? https : http;
-
-    const options: any = {
-      headers: {
-        'Accept': 'image/*,*/*',
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
-        'Referer': referer,
-      },
-      timeout: 12000,
-    };
-
-    if (isHttps) {
-      options.rejectUnauthorized = false;
-    }
-
-    const req = mod.get(url, options, (res) => {
-      if ((res.statusCode === 301 || res.statusCode === 302) && res.headers.location) {
-        proxyFetch(res.headers.location, referer).then(resolve).catch(reject);
-        return;
-      }
-      const chunks: Buffer[] = [];
-      res.on('data', (chunk: Buffer) => chunks.push(chunk));
-      res.on('end', () => {
-        resolve({
-          status: res.statusCode || 502,
-          contentType: res.headers['content-type'] || 'image/jpeg',
-          data: Buffer.concat(chunks),
-        });
-      });
-      res.on('error', reject);
-    });
-    req.on('error', reject);
-    req.on('timeout', () => { req.destroy(); reject(new Error('Timeout')); });
-  });
-}
-
-/** Lenient proxy using curl for servers with non-standard HTTP headers */
-function curlFetch(url: string): { status: number; contentType: string; data: Buffer } {
-  try {
-    const data = execSync(`curl.exe -s -k -L --max-time 10 "${url}"`, {
-      maxBuffer: 2 * 1024 * 1024, // 2MB
-      timeout: 12000,
-    });
-    return { status: 200, contentType: 'image/jpeg', data };
-  } catch {
-    return { status: 502, contentType: 'application/json', data: Buffer.from('{}') };
-  }
-}
+const ORIGIN = 'https://cdn.skylinewebcams.com';
 
 export async function GET(request: NextRequest) {
-  const url = request.nextUrl.searchParams.get('url');
-
-  if (!url) {
-    return NextResponse.json({ error: 'Missing url parameter' }, { status: 400 });
-  }
-
   let target: URL;
   try {
-    target = new URL(url);
+    target = new URL(request.nextUrl.searchParams.get('url') || '');
   } catch {
-    return NextResponse.json({ error: 'Invalid URL' }, { status: 400 });
+    return NextResponse.json({ error: 'Missing or invalid url' }, { status: 400 });
   }
-
-  if (!isAllowed(target.hostname.toLowerCase())) {
-    return NextResponse.json({ error: 'Forbidden domain: ' + target.hostname }, { status: 403 });
+  if (target.origin !== ORIGIN) {
+    return NextResponse.json({ error: 'Forbidden domain' }, { status: 403 });
   }
 
   try {
-    let result: { status: number; contentType: string; data: Buffer };
-
-    if (needsLenientParsing(target.hostname.toLowerCase())) {
-      // THB and similar servers with non-standard headers — use curl
-      result = curlFetch(target.toString());
-    } else {
-      result = await proxyFetch(target.toString(), `https://${target.hostname}/`);
-    }
-
-    if (result.status >= 400) {
-      return NextResponse.json({ error: `Upstream ${result.status}` }, { status: result.status });
-    }
-
-    // Node Buffer is not a valid BodyInit under lib.dom; the underlying bytes
-    // are, and this is a view, not a copy.
-    return new NextResponse(new Uint8Array(result.data), {
-      status: 200,
+    const res = await fetch(target, {
       headers: {
-        'Content-Type': result.contentType,
+        Accept: 'image/*',
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+        Referer: `${ORIGIN}/`,
+      },
+      redirect: 'error',
+      cache: 'no-store',
+      signal: AbortSignal.timeout(12_000),
+    });
+    const type = res.headers.get('content-type') || '';
+    if (!res.ok || !/^image\/(jpeg|png|webp|gif)\b/i.test(type)) {
+      return NextResponse.json({ error: `Upstream ${res.status}` }, { status: 502 });
+    }
+    return new NextResponse(res.body, {
+      headers: {
+        'Content-Type': type,
         'Cache-Control': 'public, max-age=5, stale-while-revalidate=10',
-        'Access-Control-Allow-Origin': '*',
       },
     });
   } catch (error: any) {
-    console.error('Camera proxy error:', error?.message || error);
-    return NextResponse.json({ error: 'Proxy failed: ' + (error?.message || 'unknown') }, { status: 502 });
+    return NextResponse.json({ error: `Proxy failed: ${error?.name || 'unknown'}` }, { status: 502 });
   }
 }

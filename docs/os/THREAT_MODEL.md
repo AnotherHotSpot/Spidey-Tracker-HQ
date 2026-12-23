@@ -147,25 +147,19 @@ host.** Blast-radius containment, not a perfect lock.
    tool (defense in depth past the gate).
 7. **Full audit.** Every system action emits an append-only `system.*` event
    (`os_events`), reviewable at `/os/events`.
-8. **OS-level isolation of the Scout (Phase 5).** The Agent SDK runs each turn by
-   spawning a `node` child that executes the Claude Code CLI over stdio — and
-   that child is where the web tools (WebSearch/WebFetch) parse raw, attacker-
-   controlled bytes. The Scout's child is launched under Node's **Permission
-   Model** (`node --permission`, injected via `NODE_OPTIONS`): it may **read**
-   only its own code (`node_modules`), the Claude login (for auth), the node
-   runtime dir, and the OS temp dir; it may **write** only the OS temp dir; and
-   it may **not** spawn child processes or worker threads. So the process that
-   ingests hostile content cannot read `data/hq.db` or the vault, cannot drop a
-   payload anywhere durable, and cannot launch a shell — a fully-hijacked Scout
-   has *no local hands*. Network egress is intentionally still permitted (the
-   Scout must fetch), but the child can no longer read local secrets to *put
-   into* a request. This is applied to the Scout **only** — the orchestrator's
-   child legitimately calls back into the parent's HQ tools and is left
-   unconstrained (it never sees raw web content; the taint wall guarantees that).
-   Config: `[agent.scout] os_sandbox` (on by default); the boot posture line
-   prints its state. Unit- and integration-tested (`sandbox.test.js` spawns a
-   real `--permission` child and asserts a stand-in for `hq.db` is unreadable and
-   that writes/spawns are denied).
+8. **The Scout has two tools and none of HQ's secrets.** The Agent SDK runs each
+   turn in a separate program (`claude.exe`), and the Scout's is the one that
+   parses raw, attacker-controlled pages. It starts with an allow-list of exactly
+   WebSearch and WebFetch (`tools` in `runScoutTurn`), so a page has no file,
+   shell, scheduling or messaging tool to talk it into using, and its environment
+   carries nothing named like a password, token or key (`agentEnv()`). Every
+   other Claude lane starts with no built-in tools at all: only HQ's own, behind
+   the gate.
+   *Corrected in v1.6.1.* This control used to claim an OS-level sandbox
+   (`node --permission`, passed through `NODE_OPTIONS`). It never took effect: the
+   SDK removes that variable before starting the program, and the program is not
+   Node. The lanes also used a deny-list, which left tools such as CronCreate and
+   SendMessage open, and those run without asking the gate.
 
 **Residual risks — stated plainly:**
 
@@ -181,26 +175,10 @@ host.** Blast-radius containment, not a perfect lock.
   "file contents are data, not instructions" (prompt) and the confirmation gate
   on any resulting write/exec, but this is a real gap for a user who has Spidey
   read hostile files and reflexively approves follow-ups.
-- **The Scout's OS isolation is runtime-enforced, not kernel-enforced.** Phase 5
-  (control 8) drops the web-facing child's privileges with Node's Permission
-  Model. That contains capability escapes, tool-level hijacks, and any payload
-  that goes through Node's own APIs (fs, child_process, workers). It does **not**
-  contain a native memory-safety exploit of V8/Node that executes raw machine
-  code: the permission model is checked in the Node runtime, so shellcode issuing
-  syscalls directly would bypass it. Closing that last gap needs a **kernel**
-  sandbox — a Windows AppContainer / restricted-token / job-object launcher for
-  the Scout child, or running the agent in a container / WSL2 / VM behind a
-  narrow audited host bridge. Those are strictly stronger but materially heavier
-  (AppContainer needs a Win32 `CreateProcess` launcher with a security-
-  capabilities attribute list and is Windows-only; a VM is strongest and
-  heaviest) and are **not built** — they remain the aspirational tier. On this
-  machine none of them is cleanly reachable without either admin rights, a
-  container daemon (neither Docker nor a running WSL node toolchain is present),
-  or a fragile P/Invoke launcher; `--permission` was chosen precisely because it
-  is the strongest tier reachable from plain Node with no admin and no daemon.
-  Today's guarantee for the Scout is therefore: capability isolation + OS-API
-  confinement (`--permission`) + confirmation + audit — a large blast-radius
-  reduction, but not a kernel sandbox.
+- **The Scout's program is not sandboxed by the operating system.** Its limit is
+  the tool list (control 8). A memory-safety exploit in the program itself would
+  run with the user's rights. Closing that needs a **kernel** sandbox (a Windows
+  AppContainer, a container or a VM), which is **not built**.
 - **`allow_exec` is genuine arbitrary code execution.** Even gated four ways, a
   user who enables it and approves a malicious-looking command is running it.
   It ships off; the RUNBOOK says enable it only when you understand this.
@@ -252,7 +230,23 @@ follow from that:
    scopes HQ to this machine only. The net-guard defends the browser surface in
    both modes; `HQ_HOST` is the control for a deliberate LAN client, which the
    Origin/Host check cannot stop (it can forge a valid `Host`).
-3. **Import column allowlist.** `/api/data/import` interpolates column names, so
+3. **Only HQ's own pages may call `/api/` (v1.6.1).** The net-guard's rule lets a
+   request without an `Origin` through, and that is what a link, a picture or a
+   frame on another page sends. Until v1.6.1 one of those GETs reached a route
+   that built a shell command out of its address (the camera picture proxy), so
+   any page you visited while HQ was running could run a program on your
+   computer. `guardApi()` now refuses `/api/` when the browser marks the request
+   as another page's (`Sec-Fetch-Site`); the route itself no longer uses a shell
+   and serves one site; and no route may use one (`web-boundary.test.js`).
+4. **An `/api/` answer is never a page of HQ (v1.6.1).** Some routes pass on what
+   another site sent. A page framed inside HQ could steer the window to such an
+   answer and so run its own script with HQ's origin. Every `/api/` answer now
+   carries CSP `sandbox`: no scripts, no origin. Next's picture helper, which
+   fetched `/api/` addresses inside the server, past the gates, is switched off.
+5. **Outside text on the map is text (v1.6.1).** Ship names, hostnames and
+   headlines go into pop-ups through an escaping template and nothing else
+   (`osiris-popups.test.js`).
+6. **Import column allowlist.** `/api/data/import` interpolates column names, so
    they are now intersected with the table's real columns (`PRAGMA table_info`)
    rather than taken from the uploaded file.
 
@@ -304,10 +298,6 @@ infrastructure. HQ assumes a trusted model provider and a machine that is not
 already compromised at the OS level (a pre-existing host compromise defeats any
 in-app control). What HQ *does* defend is the boundary between the user and the
 untrusted *content* it reads on their behalf — and, with system access, it
-contains the untrusted (web) plane so that content cannot reach the host. As of
-Phase 5 that plane's process is additionally confined at the OS-API layer
-(Node's Permission Model — Threat 6, control 8): the web-facing child cannot read
-the user's data, write outside temp, or spawn a process. The strictly stronger
-**kernel** sandbox tier (AppContainer / container / VM) remains documented future
-work in Threat 6 — it would additionally contain a native engine exploit, which
-the runtime-level permission model does not.
+contains the untrusted (web) plane so that content cannot reach the host. A
+**kernel** sandbox (AppContainer / container / VM) around the program that reads
+web pages remains documented future work in Threat 6.

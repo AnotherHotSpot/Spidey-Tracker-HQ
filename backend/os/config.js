@@ -2,7 +2,7 @@
 // defaults so a missing file or missing key never crashes — every knob has a
 // sane default and os.toml only overrides what it names.
 //
-// A small set of "fetcher" knobs (web access, the Scout sandbox, and system
+// A small set of "fetcher" knobs (web access and system
 // access) can be flipped LIVE from the Jarvis ▸ Fetchers tab — the gates read
 // getOsConfig() fresh on every turn, so mutating the in-memory config takes
 // effect immediately, and setConfigValue also persists the change to os.toml
@@ -99,17 +99,6 @@ const DEFAULTS = {
       allow_write: false,
       allow_exec: false,
       root_dirs: [],
-    },
-    scout: {
-      // OS-level isolation of the Scout (Phase 5 of system access). The Scout is
-      // the web-facing plane; with this on, the CLI child that parses raw web
-      // content runs under Node's Permission Model (`--permission`): it can read
-      // only its own code + the Claude login, write only the OS temp dir, and
-      // cannot spawn processes or worker threads. A fully-hijacked Scout thus has
-      // no local hands. On by default (pure hardening); flip to false as an
-      // escape hatch if a future Node/SDK change needs a wider grant.
-      // NOTE: runtime-enforced, not a kernel sandbox — see THREAT_MODEL Threat 6.
-      os_sandbox: true,
     },
   },
   llm: {
@@ -338,7 +327,6 @@ export const EDITABLE = {
   // llmConfigured() still has to find Ollama, a Claude login, or a key.
   'agent.enabled':            { type: 'boolean', section: 'agent',        key: 'enabled' },
   'agent.web.enabled':        { type: 'boolean', section: 'agent.web',    key: 'enabled' },
-  'agent.scout.os_sandbox':   { type: 'boolean', section: 'agent.scout',  key: 'os_sandbox' },
   'agent.system.enabled':     { type: 'boolean', section: 'agent.system', key: 'enabled' },
   'agent.system.allow_write': { type: 'boolean', section: 'agent.system', key: 'allow_write' },
   'agent.system.allow_exec':  { type: 'boolean', section: 'agent.system', key: 'allow_exec', danger: true },
@@ -377,7 +365,6 @@ export function getEditableConfig() {
       allow_domains: c.agent.web.allow_domains || [],
       block_domains: c.agent.web.block_domains || [],
     },
-    scout: { os_sandbox: c.agent.scout?.os_sandbox !== false },
     system: {
       enabled: c.agent.system.enabled,
       allow_write: c.agent.system.allow_write,

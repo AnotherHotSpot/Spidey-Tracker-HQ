@@ -43,10 +43,10 @@ test('setTomlScalar sets an integer, preserving the inline comment', () => {
 });
 
 test('setTomlScalar inserts a missing key under an existing section', () => {
-  const out = cfg.setTomlScalar('[agent.scout]\n', 'agent.scout', 'os_sandbox', 'false');
+  const out = cfg.setTomlScalar('[agent.web]\n', 'agent.web', 'enabled', 'false');
   const lines = out.split('\n');
-  assert.equal(lines[0], '[agent.scout]');
-  assert.equal(lines[1], 'os_sandbox = false');
+  assert.equal(lines[0], '[agent.web]');
+  assert.equal(lines[1], 'enabled = false');
 });
 
 test('setTomlScalar appends a missing section without disturbing the rest', () => {
