@@ -30,11 +30,14 @@ test('the map gets the old colours and one name per place, and nothing else chan
   assert.deepEqual(unknown, { ...before.layers[3], layout: {} });
 });
 
-// MapLibre says "load" only once it has a style, and every pin waits for that.
+// The pins wait for a style and for nothing else. "load" and "idle" wait for the tiles.
 test('without the background map the console still gets a style for its pins', async () => {
   const plain = await (await fetch(PLAIN)).json(); // an address that holds its own answer
   assert.deepEqual([plain.version, plain.sources, plain.layers.map((l) => l.type)], [8, {}, ['background']], 'nothing in it asks the server');
-  assert.match(read('components/osiris/OsirisMap.tsx'), /map\.on\('error', [\s\S]{0,600}if \(!map\.getStyle\(\)\) map\.setStyle\(PLAIN, \{ diff: false \}\);\s+else if \(!mapRef\.current\) map\.triggerRepaint\(\)/);
+  const map = read('components/osiris/OsirisMap.tsx');
+  assert.match(map, /map\.on\('error', [\s\S]{0,400}if \(!map\.getStyle\(\)\) map\.setStyle\(PLAIN, \{ diff: false \}\);/);
+  assert.match(map, /map\.once\('style\.load', /);
+  assert.doesNotMatch(map, /map\.on(ce)?\('(load|idle)'/);
 });
 
 // The free font server has Noto Sans Regular and Bold and answers 404 for anything

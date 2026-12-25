@@ -174,16 +174,16 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
     // is why a broken basemap presents as a silent black canvas.
     map.on('error', (e: any) => {
       console.error('[OSIRIS MAP]', e?.error?.message || e?.error || e);
-      // Nothing but the style itself can fail before there is one. After that, a tile that
-      // fails as the last of them leaves "load" waiting for a frame nobody asks for.
+      // Nothing but the style itself can fail before there is one.
       if (!map.getStyle()) map.setStyle(PLAIN, { diff: false });
-      else if (!mapRef.current) map.triggerRepaint();
     });
     // Debug handle: lets `map.getStyle()` / `map.loaded()` be inspected from the
     // console when the map misbehaves.
     if (typeof window !== 'undefined') (window as any).__osirisMap = map;
 
-    map.on('load', () => {
+    // Not "load": that waits for every tile in view, and one that fails or never comes
+    // would keep HQ's own pins off the map.
+    map.once('style.load', () => {
       mapRef.current = map;
       
       // Theme colors
