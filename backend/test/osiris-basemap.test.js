@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { PLAIN, lift, mapRequest } from '../../lib/osiris/basemap.js';
+import ts from 'typescript';
 
 const read = (file) => readFileSync(new URL(`../../${file}`, import.meta.url), 'utf8');
 
@@ -62,4 +63,28 @@ test('the map needs no key and names its makers', () => {
   assert.match(map, /map\.setStyle\(BASEMAP, \{ transformStyle/);
   for (const maker of ['openfreemap.org', 'openmaptiles.org', 'openstreetmap.org/copyright']) assert.ok(console_.includes(maker), maker);
   assert.match(console_, /<Credits \/>/);
+});
+
+// MapLibre holds the source of a layer that was just added or switched until the next
+// frame. Pins handed over before that are drawn, but a click on them is not felt.
+test('pins are handed to the map after the next frame, and only the newest', () => {
+  const src = read('components/osiris/OsirisMap.tsx');
+  const at = src.indexOf('const setGeo = ');
+  const code = ts.transpileModule(src.slice(at, src.indexOf('}, []);', at) + 7), { compilerOptions: { target: 'ES2022' } }).outputText;
+  const given = [];
+  let frame, asked = 0;
+  const map = {
+    getSource: (id) => id !== 'gone' && { setData: (d) => given.push([id, d.features]) },
+    once: (event, fn) => { assert.equal(event, 'render'); frame = fn; },
+    triggerRepaint() { asked++; },
+  };
+  const setGeo = new Function('useCallback', 'mapRef', 'waiting', `${code}; return setGeo;`)((f) => f, { current: map }, { current: new Map() });
+  setGeo('flights', [1]); setGeo('cctv', [2]); setGeo('flights', [3]); setGeo('gone', [4]);
+  assert.deepEqual(given, [], 'nothing before the frame');
+  assert.equal(asked, 3, 'a frame is asked for every time: one that failed is not drawn again by itself');
+  frame();
+  assert.deepEqual(given, [['flights', [3]], ['cctv', [2]]]);
+  setGeo('flights', [5]); frame();
+  assert.deepEqual(given.at(-1), ['flights', [5]]);
+  assert.doesNotMatch(src, /getSource\('scan-targets'\)/, 'the scanned machines go the same way');
 });

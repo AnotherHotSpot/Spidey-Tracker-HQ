@@ -22,6 +22,7 @@ import { fileURLToPath } from 'node:url';
 
 import { validateHost, parseIPv4, isRateLimited } from '../osiris/ssrf-guard.js';
 import { runScan, whoisQuery, SCAN_TYPES, WITHHELD_TYPES } from '../osiris/scan.js';
+import ts from 'typescript';
 
 const HQ = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
@@ -279,7 +280,7 @@ test('the map is not mounted until live', () => {
   assert.match(src, /\{live && \(\s*\n?\s*<ErrorBoundary name="Map">/, 'OsirisMap must be behind the `live` gate');
 });
 
-test('the map has a render-loop watchdog', () => {
+test('the map has a render-loop watchdog', (t) => {
   // The black-map bug. MapLibre runs style finalisation, tile coverage, tile
   // REQUESTS and painting from one requestAnimationFrame loop. Where rAF is
   // starved — measured on this machine: 0 callbacks in 3s inside an Electron
@@ -292,7 +293,29 @@ test('the map has a render-loop watchdog', () => {
   const src = readFileSync(path.join(HQ, 'components/osiris/OsirisMap.tsx'), 'utf8');
   assert.match(src, /requestAnimationFrame appears starved/, 'watchdog warning must survive');
   assert.match(src, /setInterval\(/, 'watchdog must fall back to a timer-driven render loop');
-  assert.match(src, /map\.triggerRepaint\(\)/, 'fallback loop must repaint');
+
+  // And run it. A map that is slow to load but has frames is left alone; one without frames is
+  // drawn from a timer until the first frame comes.
+  const from = src.indexOf('let frames = false;'), end = src.indexOf('clearTimeout(ask);', from);
+  const body = src.slice(from, src.indexOf('// A container that changes size', from)) + '; return () => {' + src.slice(end, src.indexOf('ro.disconnect', end)) + '};';
+  const code = ts.transpileModule(`function run() {${body}}`, { compilerOptions: { target: 'ES2022' } }).outputText + '; return run();';
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const pass = (ms) => { for (let i = 0; i < ms; i += 50) t.mock.timers.tick(50); }; // in steps: a timer made by a timer counts from there
+  for (const loaded of [false, true]) {
+    let drawn = 0, asked = 0, frame;
+    const map = { resize() {}, triggerRepaint() { asked++; }, _render() { drawn++; }, loaded: () => loaded, isStyleLoaded: () => loaded };
+    const start = () => new Function('map', 'requestAnimationFrame', 'console', code)(map, (f) => { frame = f; }, { warn() {} });
+    start(); pass(3000); frame(); pass(60_000);
+    assert.equal(drawn, 0, 'frames come: hands off, however long the map takes');
+    start(); pass(6000);
+    assert.ok(drawn >= 15 && asked, `no frames: drawn ${drawn} times in two seconds`);
+    frame(); drawn = 0; pass(60_000);
+    assert.equal(drawn, 0, 'the first frame ends it');
+    for (const at of [2000, 3500, 6000]) {
+      const stop = start(); pass(at); stop(); drawn = 0; frame = null; pass(60_000);
+      assert.ok(!drawn && !frame, `page left after ${at} ms: nothing goes on`);
+    }
+  }
   assert.match(src, /new ResizeObserver/, 'a late-sizing container must trigger map.resize()');
   assert.match(src, /map\.on\('error'/, 'MapLibre errors must be surfaced — it reports them nowhere else');
 });

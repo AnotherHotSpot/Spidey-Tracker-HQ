@@ -1288,30 +1288,35 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
     // The Browser pane throttles rAF the same way (see CLAUDE.md). In both, the
     // map recovered the instant frames were pumped by hand.
     //
-    // So: watch for the map failing to finish loading, and if it stalls, drive
-    // the loop from a timer instead. The timer stops as soon as the map reports
-    // itself loaded, so on a healthy host this costs one check and then nothing.
+    // So: ask the window for a frame, and if none comes within a second, drive the
+    // loop from a timer instead, until one does. "The map has not finished loading"
+    // is no sign of it: a slow network looks the same, and then the map was drawn 30
+    // times a second on top of its own frames, and 10 times a second ever after.
+    let frames = false;
+    const ask = setTimeout(() => requestAnimationFrame(() => { frames = true; }), 3000);
     let fallbackTimer: ReturnType<typeof setInterval> | null = null;
     const stopFallback = () => {
       if (fallbackTimer) { clearInterval(fallbackTimer); fallbackTimer = null; }
     };
 
     const watchdog = setTimeout(() => {
-      if (map.loaded() && map.isStyleLoaded()) return; // healthy host, nothing to do
+      if (frames) return; // healthy host, nothing to do
       console.warn(
         '[OSIRIS MAP] no frames after 4s — requestAnimationFrame appears starved. ' +
         'Driving the render loop from a timer so the basemap can draw.',
       );
       fallbackTimer = setInterval(() => {
+        if (frames) return stopFallback(); // they came: MapLibre goes on by itself
         try {
           map.resize();          // also covers a container that sized late
           map.triggerRepaint();
           (map as any)._render?.(0);
           if (map.loaded() && map.isStyleLoaded()) {
-            // Loaded — hand back to rAF, but keep a slow tick so interaction
-            // (pan/zoom/flyTo) still repaints if rAF never recovers.
+            // Loaded: a slow tick is enough now, so that interaction
+            // (pan/zoom/flyTo) still repaints while there are no frames.
             stopFallback();
             fallbackTimer = setInterval(() => {
+              if (frames) return stopFallback();
               try { (map as any)._render?.(0); } catch { /* map torn down */ }
             }, 100);
           }
@@ -1325,11 +1330,13 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
     if (containerRef.current) ro.observe(containerRef.current);
 
     return () => {
+      clearTimeout(ask);
       clearTimeout(watchdog);
       stopFallback();
       ro.disconnect();
       map.remove();
       mapRef.current = null;
+      waiting.current.clear();
     };
   }, []);
 
@@ -1348,10 +1355,22 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
     return () => clearInterval(iv);
   }, [mapReady, activeLayers.day_night]);
 
-  // Helper to set GeoJSON
+  // Helper to set GeoJSON. Right after the next frame and only the newest, not at once: a
+  // layer that was just added or switched holds its source until that frame, and pins that
+  // arrive in between are drawn but feel no click (MapLibre loses what a click looks up).
+  const waiting = useRef(new Map<string, any[]>());
   const setGeo = useCallback((source: string, features: any[]) => {
-    const src = mapRef.current?.getSource(source) as any;
-    if (src) src.setData({ type: 'FeatureCollection', features });
+    const map = mapRef.current;
+    if (!map?.getSource(source)) return;
+    if (!waiting.current.size) {
+      map.once('render', () => {
+        const all = [...waiting.current];
+        waiting.current.clear();
+        for (const [id, f] of all) (map.getSource(id) as any)?.setData({ type: 'FeatureCollection', features: f });
+      });
+    }
+    waiting.current.set(source, features);
+    map.triggerRepaint(); // every time: a frame that failed is not drawn again by itself
   }, []);
 
   const setVis = useCallback((ids: string[], visible: boolean) => {
@@ -1893,8 +1912,7 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
 
   // Scan Targets visualization
   useEffect(() => {
-    if (!mapReady || !mapRef.current || !scanTargets) return;
-    const map = mapRef.current;
+    if (!mapReady || !scanTargets) return;
     
     const features = scanTargets.map(t => ({
       type: 'Feature' as const,
@@ -1902,9 +1920,8 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
       properties: { ...t }
     }));
     
-    const src = map.getSource('scan-targets') as maplibregl.GeoJSONSource;
-    if (src) src.setData({ type: 'FeatureCollection', features });
-  }, [scanTargets, mapReady]);
+    setGeo('scan-targets', features);
+  }, [scanTargets, mapReady, setGeo]);
 
   // Contacts (HQ) — unpinned people are filtered out here rather than upstream
   // so the panel can still list someone who has no coordinates yet.
