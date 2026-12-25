@@ -15,6 +15,7 @@ import { useEffect, useRef, useState, useCallback, memo } from 'react';
 // no `setWorkerUrl` plumbing or self-hosted worker file.
 import maplibregl from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
+import { BASEMAP, PLAIN, lift, mapRequest } from '@/lib/osiris/basemap';
 
 interface OsirisMapProps {
   data: any;
@@ -159,30 +160,24 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
     
-    // Select basemap style
-    const styleUrl = 'https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json';
-
     const map = new maplibregl.Map({
       container: containerRef.current,
-      style: styleUrl,
       center: [25.48, 42.70], zoom: 6.5, minZoom: 1.5, maxZoom: 18,
-      attributionControl: false,
+      attributionControl: false, // the console prints the credits under its scale bar
       maxPitch: 85,
-      transformRequest: (url: string) => {
-        // Route all CARTO CDN requests through the internal Next.js proxy API
-        if (url.includes('cartocdn.com')) {
-          const baseUrl = typeof window !== 'undefined' ? window.location.origin : '';
-          return { url: `${baseUrl}/api/osiris/proxy-tiles?url=${encodeURIComponent(url)}` };
-        }
-        return { url };
-      },
+      transformRequest: mapRequest,
     });
+    map.setStyle(BASEMAP, { transformStyle: (_previous, next) => lift(next) });
 
     // Surface MapLibre's own errors. It reports style/source/tile failures
     // through this event and NOWHERE else — no throw, no console output — which
     // is why a broken basemap presents as a silent black canvas.
     map.on('error', (e: any) => {
       console.error('[OSIRIS MAP]', e?.error?.message || e?.error || e);
+      // Nothing but the style itself can fail before there is one. After that, a tile that
+      // fails as the last of them leaves "load" waiting for a frame nobody asks for.
+      if (!map.getStyle()) map.setStyle(PLAIN, { diff: false });
+      else if (!mapRef.current) map.triggerRepaint();
     });
     // Debug handle: lets `map.getStyle()` / `map.loaded()` be inspected from the
     // console when the map misbehaves.

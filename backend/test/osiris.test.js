@@ -272,7 +272,7 @@ test('GlobalStatusBar receives the live gate from the console', () => {
 });
 
 test('the map is not mounted until live', () => {
-  // MapLibre fetches its style, sprites and tiles from CARTO the moment it
+  // MapLibre fetches its style, sprites and tiles from OpenFreeMap the moment it
   // initialises, so rendering it under the standby overlay would break the
   // promise the overlay makes.
   const src = readFileSync(path.join(HQ, 'components/osiris/OsirisConsole.tsx'), 'utf8');

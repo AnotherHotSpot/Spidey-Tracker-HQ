@@ -109,6 +109,7 @@ export default function VoiceOrb() {
   const stateRef = useRef('off');
   const bubbleTimer = useRef(null);
   const userKilled = useRef(false); // explicit kill click — don't auto-re-arm until reload/re-enable
+  const lockedOut = useRef(false); // the lock (4003) took the mic: give it back on unlock
 
   useEffect(() => {
     api.get('/os/health').then(setHealth).catch(() => {});
@@ -131,6 +132,18 @@ export default function VoiceOrb() {
     return () => window.removeEventListener('hq-handsfree', onToggle);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [health]);
+
+  // The lock closed the microphone. It comes back when HQ opens, unless it was
+  // switched off by hand.
+  useEffect(() => {
+    const onUnlocked = () => {
+      if (lockedOut.current && !rig.current && !userKilled.current) arm({ auto: true });
+      lockedOut.current = false;
+    };
+    window.addEventListener('hq:unlocked', onUnlocked);
+    return () => window.removeEventListener('hq:unlocked', onUnlocked);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [health, wakeWord]);
 
   // voice state → CSS: the emblem's class does the styling; the level var
   // resets when the mic goes cold so no stale glow lingers.
@@ -250,11 +263,15 @@ export default function VoiceOrb() {
         setState('idle');
         say(`Hands-free — just say “${wakeWord}”`);
       };
-      ws.onclose = () => {
+      ws.onclose = (ev) => {
         if (rig.current === r) {
           if (!r.opened) say('Couldn’t reach the voice server — is HQ’s backend running with voice enabled?', 'error');
           cleanup(r);
           setState('off');
+          if (ev.code === 4003) {
+            lockedOut.current = true;
+            window.dispatchEvent(new CustomEvent('hq:locked')); // this page may not know yet
+          }
         }
       };
     } catch (e) {

@@ -201,6 +201,41 @@ test('idle re-lock fires on elapsed time, and activity postpones it', () => {
   cfg.lock.enabled = false;
 });
 
+test('what may not go on behind the lock is stopped once each time HQ locks', () => {
+  reset();
+  lock.enroll({ passphrase: 'correct horse' });
+  cfg.lock.enabled = true;
+  cfg.lock.idle_minutes = 1;
+  let stopped = 0;
+  const stop = () => { stopped += 1; };
+  lock.onLock.add(stop);
+  const realNow = Date.now;
+  try {
+    lock.lockNow(); lock.lockNow(); lock.isLocked();
+    assert.equal(stopped, 1, 'the button, pressed twice');
+
+    lock.verifyPassphrase('correct horse');
+    Date.now = () => realNow() + 90_000;
+    lock.isLocked(); lock.isLocked();
+    assert.equal(stopped, 2, 'the idle time');
+
+    // HQ came up without the lock, and it is switched on in Settings.
+    cfg.lock.enabled = false;
+    assert.equal(lock.isLocked(), false);
+    cfg.lock.enabled = true;
+    assert.equal(lock.isLocked(), true);
+    assert.equal(stopped, 3, 'the switch');
+
+    cfg.lock.enabled = false;
+    lock.lockNow();
+    assert.equal(stopped, 3, 'nothing locks, so nothing stops');
+  } finally {
+    Date.now = realNow;
+    lock.onLock.delete(stop);
+    cfg.lock.enabled = false;
+  }
+});
+
 test('idle_minutes = 0 means launch-only locking (never re-locks on idle)', () => {
   reset();
   lock.enroll({ passphrase: 'correct horse' });

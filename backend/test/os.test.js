@@ -294,7 +294,7 @@ test('zodShape bridges JSON schema to zod (enum, int, optional)', () => {
 // --- context builder --------------------------------------------------------
 
 test('buildSystemPrompt returns stable+volatile under the ~2k-token budget', async () => {
-  const { stable, volatile } = await buildSystemPrompt('what is on my plate', { sessionId: 't' });
+  const { stable, volatile } = await buildSystemPrompt('what is on my plate');
   assert.ok(stable.includes('HQ/OS'));
   assert.match(volatile, /Now: /);
   assert.match(volatile, /Test the OS/); // 48h task made above shows up

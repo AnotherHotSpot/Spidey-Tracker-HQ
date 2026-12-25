@@ -19,7 +19,7 @@ import { startTrace } from '../trace.js';
 import { emit } from '../events.js';
 import { broadcast, registerWsRoute } from '../ws.js';
 import { live } from './bridge.js';
-import { isLocked, touchActivity } from '../lock.js';
+import { isLocked, onLock, touchActivity } from '../lock.js';
 import {
   matchProtocolCommand, isDeadmanConfirm, setProtocol, setStudyPaused, skipStudyPhase,
   fireDeadman, deadmanAvailable, allEarsActive, registerSpeaker,
@@ -171,13 +171,10 @@ async function handleTranscript(rawText, audioSecs, timings) {
   // the ws handler), but the lock can also engage on the idle timer with the
   // socket already open — so every utterance re-checks rather than trusting a
   // decision made when the mic was armed.
-  if (isLocked()) {
-    worker.postMessage({ type: 'set-idle' });
-    return;
-  }
+  if (isLocked()) return standby('locked');
   // Talking to Spidey IS using HQ. Without this the idle timer only ever sees
-  // HTTP traffic, so a long spoken conversation with no clicking would lock
-  // the screen out from under an active user.
+  // clicks and keys, so a long spoken conversation would lock the screen out
+  // from under an active user.
   touchActivity();
   const voiceCfg = getOsConfig().voice;
   // Scrub sound-effect annotations ("(buzzer)", "[BLANK_AUDIO]"), drop
@@ -219,7 +216,7 @@ async function handleTranscript(rawText, audioSecs, timings) {
   spokenSentences = 0;
   spokeAudio = false;
   trace = startTrace({
-    source: 'voice', sessionId: voiceSessionId, utterance: text,
+    source: 'voice', sessionId: voiceSessionId,
     t0: timings?.speech_started_at,
   });
   if (timings) {
@@ -709,6 +706,13 @@ function onWorkerMessage(msg) {
   }
 }
 
+/** The question is over and the mic with it: the standby button, a lock. */
+function standby(reason) {
+  cancelPending(reason);
+  pendingRelisten = null;
+  worker.postMessage({ type: 'set-idle' });
+}
+
 function cancelPending(reason) {
   const pending = pendingVoice;
   pendingVoice = null;
@@ -773,6 +777,9 @@ export function startVoice(server) {
   // Publish the live pipeline so /api/os/tts and /api/os/health can reach this
   // worker from Next's separate copy of this module (see `live` above).
   live.impl = { worker: () => worker, synthesize: synthesizeHere };
+  // Behind the lock no microphone and no voice. The page takes the mic up again
+  // when HQ opens (its 'hq:unlocked' listener).
+  onLock.add(() => { standby('locked'); client?.close(4003, 'locked'); });
 
   const wss = new WebSocketServer({ noServer: true });
   registerWsRoute('/api/os/voice', wss);
@@ -829,11 +836,7 @@ export function startVoice(server) {
       } else if (msg.type === 'standby') {
         // Emblem clicked while listening: never mind — back to wake-word
         // standby. A pending confirmation is cancelled (never auto-confirmed).
-        if (!killed) {
-          cancelPending('standby');
-          pendingRelisten = null;
-          worker.postMessage({ type: 'set-idle' });
-        }
+        if (!killed) standby('standby');
       } else if (msg.type === 'playback-done') {
         // The browser finished playing the reply — the true end of the turn,
         // and the last leg the server cannot measure any other way.

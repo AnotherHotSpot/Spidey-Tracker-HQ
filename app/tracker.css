@@ -668,7 +668,8 @@ body {
 .lockscreen {
   position: fixed;
   inset: 0;
-  z-index: 9000;
+  z-index: 10000; /* the map goes up to 9999 */
+  pointer-events: auto; /* an open form turns the mouse off for the rest of the page */
   display: grid;
   place-items: center;
   padding: 24px;
@@ -677,6 +678,12 @@ body {
    * separate page — and so nothing behind it is legible. */
   backdrop-filter: blur(14px) saturate(0.6);
 }
+
+/* .app is one layer, and an open form or a full-size map panel lies on top of it,
+ * outside: while the lock is up, .app goes above them all. They are hidden as well,
+ * or one that opens now would take the keyboard from the lock. */
+.hq-locked .app { z-index: 10001; }
+.hq-locked > :not(.app) { visibility: hidden; }
 
 .lockscreen-panel {
   width: min(420px, 100%);

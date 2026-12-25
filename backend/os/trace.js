@@ -31,6 +31,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { singleton } from '../runtime.js';
 import { getOsConfig } from './config.js';
+import { untilStatus, wordless } from './wordless.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
@@ -70,14 +71,12 @@ const state = singleton('os.trace', () => ({
 const groupOf = (name) => String(name).split(/[.:]/)[0];
 
 class Trace {
-  constructor({ source = 'voice', sessionId = null, utterance = null, label = null, t0 } = {}) {
+  constructor({ source = 'voice', sessionId = null, t0 } = {}) {
     state.seq += 1;
     this.id = `T${String(state.seq).padStart(4, '0')}`;
     this.t0 = Number.isFinite(t0) ? t0 : Date.now();
     this.source = source;
     this.session_id = sessionId;
-    this.utterance = utterance;
-    this.label = label;
     this.started_at = new Date(this.t0).toISOString();
     this.status = 'running';
     this.events = [];
@@ -154,7 +153,7 @@ class Trace {
     if (this.status !== 'running') return this;
     clearTimeout(this._timer);
     this.status = status;
-    if (error) this.error = String(error);
+    if (error) this.error = untilStatus(error);
     Object.assign(this.notes, rest);
     this.total_ms = this.at();
     this.ended_at = new Date().toISOString();
@@ -185,13 +184,11 @@ class Trace {
       status: this.status,
       started_at: this.started_at,
       ...(this.ended_at ? { ended_at: this.ended_at } : {}),
-      utterance: this.utterance,
-      ...(this.label ? { label: this.label } : {}),
       total_ms: this.status === 'running' ? this.at() : this.total_ms,
       ...(this.error ? { error: this.error } : {}),
-      notes: this.notes,
+      notes: wordless(this.notes),
       ...(this.summary ? { summary: this.summary } : {}),
-      events: this.events,
+      events: this.events.map((e) => (e.detail ? { ...e, detail: wordless(e.detail) } : e)),
     };
   }
 }

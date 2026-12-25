@@ -149,6 +149,21 @@ export default function AppLayout({ children }) {
     return () => { window.removeEventListener('hq-devtabs', sync); window.removeEventListener('storage', sync); };
   }, []);
 
+  // A click, a key or the wheel keeps HQ unlocked: the idle lock counts this and
+  // nothing else (server.js). At most every 20 seconds, as the shortest idle time
+  // is a minute. A locked HQ answers 423, which raises the lock screen.
+  useEffect(() => {
+    let last = 0;
+    const onInput = () => {
+      if (Date.now() - last < 20_000) return;
+      last = Date.now();
+      api.get('/os/health', { headers: { 'X-HQ-Input': '1' } }).catch(() => {});
+    };
+    const kinds = ['pointerdown', 'keydown', 'wheel'];
+    kinds.forEach((k) => window.addEventListener(k, onInput, { passive: true }));
+    return () => kinds.forEach((k) => window.removeEventListener(k, onInput));
+  }, []);
+
   // Refresh autocomplete suggestions on each navigation so newly-entered
   // locations/categories show up without a reload.
   useEffect(() => {

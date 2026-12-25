@@ -35,6 +35,15 @@ const LayerPanel = dynamic(() => import('@/components/osiris/LayerPanel'));
 const CameraViewer = dynamic(() => import('@/components/osiris/CameraViewer'));
 const OsintPanel = dynamic(() => import('@/components/osiris/OsintPanel'));
 const EntityGraphPanel = dynamic(() => import('@/components/osiris/EntityGraphPanel'));
+/* The map is free on one condition: its makers are named on it. */
+const Credits = () => (
+  <div className="absolute top-full left-0 pt-1 pl-0.5 whitespace-nowrap pointer-events-auto text-[10px] font-mono text-[var(--text-muted)]">
+    Map:{' '}
+    {[['https://openfreemap.org', 'OpenFreeMap'], ['https://www.openmaptiles.org/', '(c) OpenMapTiles'], ['https://www.openstreetmap.org/copyright', '(c) OpenStreetMap']].map(([href, name]) => (
+      <a key={href} href={href} target="_blank" rel="noopener noreferrer" className="mr-2 hover:underline" style={{ color: 'inherit' }}>{name}</a>
+    ))}
+  </div>
+);
 function useIsMobile() {
   const [isMobile, setIsMobile] = useState(false);
   useEffect(() => {
@@ -1048,7 +1057,7 @@ export default function Dashboard() {
 
       {/* ── MAP ──
           Not mounted until the user goes live. MapLibre fetches its style, its
-          sprites and every tile from CARTO the moment it initialises, and the
+          sprites and every tile from OpenFreeMap the moment it initialises, and the
           standby screen promises nothing leaves the machine before you opt in —
           rendering the map underneath an opaque overlay would quietly break that
           promise (and paint pixels nobody can see). Deferring costs a moment of
@@ -1151,6 +1160,7 @@ export default function Dashboard() {
             <ScaleBar zoom={mapView.zoom} latitude={mapView.latitude} />
           </div>
         )}
+        <Credits />
       </motion.div>
 
       {/* ── HEADER ── */}

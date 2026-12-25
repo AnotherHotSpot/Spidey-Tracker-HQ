@@ -87,6 +87,43 @@ export default function LockScreen() {
     return () => window.removeEventListener('hq:locked', onLocked);
   }, [refresh]);
 
+  // The way back in. A page that came up behind the lock was refused everything it
+  // asked for, so it is loaded again; nothing can have been typed in it. One that
+  // was open before keeps what is on it and is told: the microphone comes back on
+  // 'hq:unlocked'.
+  const wasLocked = useRef(false);
+  const wasOpen = useRef(false);
+  useEffect(() => {
+    if (!status) return;
+    if (locked) { wasLocked.current = true; return; }
+    if (wasLocked.current && !wasOpen.current) { window.location.reload(); return; }
+    if (wasLocked.current) window.dispatchEvent(new CustomEvent('hq:unlocked'));
+    wasLocked.current = false;
+    wasOpen.current = true;
+  }, [status, locked]);
+
+  // This screen is an overlay: the page stays mounted behind it. Everything beside
+  // it is switched off while it is up, or the passphrase would be typed into it: the
+  // page, and a form left open, which lives outside .app. So are the page's
+  // shortcuts: Ctrl+K opened the search box in there.
+  useEffect(() => {
+    if (!locked) return undefined;
+    const rest = [];
+    for (let e = document.querySelector('.lockscreen'); e && e !== document.body; e = e.parentElement) {
+      rest.push(...[...e.parentElement.children].filter((s) => s !== e && !s.inert && !s.matches('.lockscreen')));
+    }
+    for (const e of rest) e.inert = true;
+    const quiet = (e) => e.stopImmediatePropagation();
+    window.addEventListener('keydown', quiet, true);
+    document.body.classList.add('hq-locked'); // app/tracker.css lifts the lock over an open form
+    document.querySelector('.lockscreen input')?.focus();
+    return () => {
+      for (const e of rest) e.inert = false;
+      window.removeEventListener('keydown', quiet, true);
+      document.body.classList.remove('hq-locked');
+    };
+  }, [locked]);
+
   // ---- camera ---------------------------------------------------------------
 
   const stopCamera = useCallback(() => {

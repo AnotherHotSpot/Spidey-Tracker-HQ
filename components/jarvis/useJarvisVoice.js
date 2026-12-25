@@ -46,12 +46,23 @@ export function useJarvisVoice() {
   const speakGen = useRef(0);    // bumped to cancel an in-flight/playing spoken reply
   const sessionRef = useRef(null);
   const stateRef = useRef('idle');
+  const lockedOut = useRef(false); // the lock (4003) took the mic: give it back on unlock
   const turnRef = useRef(null);  // active streamed text turn: { gen, text, splitFrom, chain, nextTime, spoke, ttsFailed }
   const setStateBoth = (s) => { stateRef.current = s; setState(s); };
 
   useEffect(() => {
     api.get('/os/health').then((h) => setAvailable(Boolean(h.voice) && h.voice_running !== false)).catch(() => {});
     return () => { stopSpeak(); teardown(); try { play.current?.ctx.close(); } catch { /* fine */ } };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Behind the lock he says nothing. This stays when the page is left: he reads an
+  // answer that comes later out on the next one.
+  useEffect(() => {
+    window.addEventListener('hq:locked', () => {
+      stopSpeak();
+      if (stateRef.current === 'speaking') setStateBoth('idle');
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -219,10 +230,14 @@ export function useJarvisVoice() {
 
       node.port.onmessage = (e) => { if (ws.readyState === 1) ws.send(e.data); };
       ws.onopen = () => { r.opened = true; setArmed(true); setStateBoth('idle'); setCaption('Listening — say “Spidey”…'); };
-      ws.onclose = () => {
+      ws.onclose = (ev) => {
         if (rig.current === r) {
           if (!r.opened) setCaption('Couldn’t reach the voice server — is voice enabled in config/os.toml?');
           teardown();
+          if (ev.code === 4003) {
+            lockedOut.current = true;
+            window.dispatchEvent(new CustomEvent('hq:locked')); // this page may not know yet
+          }
         }
       };
       ws.onmessage = (e) => {
@@ -278,6 +293,16 @@ export function useJarvisVoice() {
   }
 
   const disarm = useCallback(() => { teardown(); setCaption(''); }, []);
+
+  // The lock closed the microphone. It comes back when HQ opens.
+  useEffect(() => {
+    const onUnlocked = () => {
+      if (lockedOut.current && !rig.current) arm();
+      lockedOut.current = false;
+    };
+    window.addEventListener('hq:unlocked', onUnlocked);
+    return () => window.removeEventListener('hq:unlocked', onUnlocked);
+  }, [arm]);
 
   // ---- text turns (typing) route through the same kernel --------------------
   // The POST still carries the checkpoint result, but captions + speech happen
@@ -363,6 +388,7 @@ export function useJarvisVoice() {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ text }),
       });
+      if (res.status === 423) { setStateBoth('idle'); return; } // locked: nor may the browser's voice read it out
       if (!res.ok) throw new Error(`tts ${res.status}`);
       const wav = await res.arrayBuffer();
       if (gen !== speakGen.current) return; // superseded while synthesizing

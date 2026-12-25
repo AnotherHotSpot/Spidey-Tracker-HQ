@@ -24,7 +24,7 @@ after(() => rmSync(dir, { recursive: true, force: true }));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 test('a turn records marks and spans on one timeline', async () => {
-  const tr = startTrace({ source: 'voice', sessionId: 's1', utterance: 'what is on my calendar' });
+  const tr = startTrace({ source: 'voice', sessionId: 's1' });
   assert.ok(tr, 'tracing is on by default');
   const span = tr.begin('tool:query_schedule', { access: 'read' });
   await sleep(12);
@@ -37,7 +37,8 @@ test('a turn records marks and spans on one timeline', async () => {
   const turn = turns[0];
   assert.equal(turn.source, 'voice');
   assert.equal(turn.status, 'ok');
-  assert.equal(turn.utterance, 'what is on my calendar');
+  assert.equal(turn.session_id, 's1');
+  assert.ok(!('utterance' in turn), 'a timing log says how long it took, not what was said');
   const tool = turn.events.find((e) => e.name === 'tool:query_schedule');
   assert.ok(tool.dur_ms >= 10, `expected a real duration, got ${tool.dur_ms}`);
   assert.ok(turn.events.some((e) => e.kind === 'mark' && e.name === 'audio.first'));
@@ -88,7 +89,7 @@ test('a span still open when the turn ends is closed and flagged', () => {
 });
 
 test('a running turn is visible live, with open spans marked dur_ms null', () => {
-  const tr = startTrace({ source: 'voice', utterance: 'in flight' });
+  const tr = startTrace({ source: 'voice' });
   tr.begin('model.turn');
 
   const snap = readTrace();
@@ -99,7 +100,7 @@ test('a running turn is visible live, with open spans marked dur_ms null', () =>
 });
 
 test('the JSON file is written and stays parseable', async () => {
-  const tr = startTrace({ source: 'voice', utterance: 'write me out' });
+  const tr = startTrace({ source: 'voice', sessionId: 'write me out' });
   tr.mark('transcript.received');
   tr.finish();
   await sleep(30); // finish() flushes synchronously; this just tolerates slow FS
@@ -107,21 +108,40 @@ test('the JSON file is written and stays parseable', async () => {
   const file = traceFile();
   assert.ok(existsSync(file), `expected a trace at ${file}`);
   const parsed = JSON.parse(readFileSync(file, 'utf8'));
-  assert.equal(parsed.turns[0].utterance, 'write me out');
+  assert.equal(parsed.turns[0].session_id, 'write me out');
   assert.ok(parsed.stats.turns >= 1);
   assert.ok(existsSync(path.join(dir, 'voice-latency.jsonl')), 'finished turns also append to the jsonl');
 });
 
+// What the other server wrote can quote the message it was sent.
+const SERVER = 'Fallback provider \'custom\' returned HTTP 500: {"error":{"message":"cannot parse: tell Sam"}}';
+test('the log says what happened, not what was said', async () => {
+  const { wordless } = await import('../os/wordless.js');
+  assert.deepEqual(wordless({ tool: 'research', access: 'read', query: 'is it cancer', ms: 12, ok: true, input: { q: 'is it cancer' } }),
+    { tool: 'research', access: 'read', query: '12 characters', ms: 12, ok: true });
+  assert.deepEqual(wordless({ error: 'unreachable at http://127.0.0.1:11434/v1 (ECONNREFUSED)' }), { error: 'unreachable at http://127.0.0.1:11434/v1 (ECONNREFUSED)' });
+
+  const tr = startTrace({ source: 'text' });
+  tr.begin('confirm:create_task', { summary: 'Create task "tell Sam"' }).end({ said: 'yes tell Sam' });
+  tr.note({ model: 'm', line: 'tell Sam' });
+  tr.mark('run.failed', { error: SERVER });
+  assert.doesNotMatch(JSON.stringify(readTrace()), /Sam/, 'not while it runs either');
+  tr.finish({ status: 'error', error: SERVER });
+  assert.doesNotMatch(readFileSync(traceFile(), 'utf8'), /Sam/);
+  assert.equal(readTrace().turns[0].notes.model, 'm');
+  assert.match(readTrace().turns[0].error, /HTTP 500/);
+});
+
 test('the ring buffer keeps the most recent turns, newest first', () => {
-  for (let i = 0; i < 4; i++) startTrace({ source: 'voice', utterance: `turn ${i}` }).finish();
+  for (let i = 0; i < 4; i++) startTrace({ source: 'voice', sessionId: `turn ${i}` }).finish();
   const { turns, stats } = readTrace();
-  assert.equal(turns[0].utterance, 'turn 3', 'newest first');
+  assert.equal(turns[0].session_id, 'turn 3', 'newest first');
   assert.equal(stats.turns, 4);
 });
 
 test('SDK stream events become model-turn, thinking and tool-arg spans', async () => {
   const { traceStreamEvent } = await import('../os/llm/client.js');
-  const tr = startTrace({ source: 'text', utterance: 'add a task' });
+  const tr = startTrace({ source: 'text' });
   const blocks = new Map();
   let turnSpan = null;
   const open = () => (turnSpan = tr.begin('model.turn'));

@@ -28,6 +28,9 @@ export default function Modal({ title, onClose, children, footer, wide }) {
     <Dialog open onOpenChange={(next) => { if (!next) onClose(); }}>
       <DialogContent
         showCloseButton
+        // The lock screen lies outside this window too: a click in it is no wish to
+        // close the form behind it, half filled in.
+        onInteractOutside={(e) => { if (e.target.closest?.('.lockscreen')) e.preventDefault(); }}
         // Radix warns when a dialog has no description; these are forms whose
         // title says everything, so opt out rather than invent filler text.
         aria-describedby={undefined}

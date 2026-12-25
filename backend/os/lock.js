@@ -34,6 +34,7 @@ const state = singleton('os.lock.state', () => ({
   // Locked on boot. "Lock on launch" is the whole point, and defaulting to
   // unlocked would mean a crash-restart silently opens the app.
   locked: true,
+  told: false, // onLock has run for this locking
   lastActivity: Date.now(),
   unlockedBy: null,
 }));
@@ -80,7 +81,10 @@ export function lockActive() {
   return cfg().enabled && isEnrolled();
 }
 
-/** Reset the idle countdown. Called by the request gate on every allowed call. */
+/** Called when HQ locks, by hand or by itself: whatever must not go on behind it. */
+export const onLock = singleton('os.lock.on', () => new Set());
+
+/** Reset the idle countdown: a click, a key or the wheel in an HQ window, a spoken sentence. */
 export function touchActivity() {
   state.lastActivity = Date.now();
 }
@@ -91,14 +95,18 @@ export function touchActivity() {
  * hour wakes up locked, where a setTimeout would have drifted or never fired.
  */
 export function isLocked() {
-  if (!lockActive()) return false;
-  if (state.locked) return true;
+  if (!lockActive()) return (state.told = false);
   const idleMs = Math.max(0, cfg().idle_minutes) * 60_000;
-  if (idleMs > 0 && Date.now() - state.lastActivity > idleMs) {
+  if (!state.locked && idleMs > 0 && Date.now() - state.lastActivity > idleMs) {
     state.locked = true;
     state.unlockedBy = null;
     emit({ source: 'lock', kind: 'lock.locked', actor: 'system', payload: { reason: 'idle' } });
   }
+  // Once for each time it locks, however that came about: the button, the idle
+  // time, or the lock being switched on in Settings while HQ was up without it.
+  const tell = state.locked && !state.told;
+  state.told = state.locked;
+  if (tell) for (const stop of onLock) stop();
   return state.locked;
 }
 
@@ -107,10 +115,11 @@ export function lockNow(reason = 'manual') {
   state.locked = true;
   state.unlockedBy = null;
   if (!was) emit({ source: 'lock', kind: 'lock.locked', actor: 'user', payload: { reason } });
+  isLocked(); // runs onLock
 }
 
 function unlockNow(method) {
-  state.locked = false;
+  state.locked = state.told = false;
   state.unlockedBy = method;
   touchActivity();
   emit({ source: 'lock', kind: 'lock.unlocked', actor: 'user', payload: { method } });

@@ -87,12 +87,17 @@ export default function DataBackup() {
           ))}
         </ul>
       )}
-      {net?.lan && (
+      {net && (
         <>
           <div className="form-section">Open on your phone</div>
           <p className="note" style={{ marginTop: 0 }}>
-            On the same Wi-Fi, open <span className="lan-url">{net.lan}</span> in your phone's browser
-            (keep HQ running on this computer).
+            {net.lan ? (
+              <>On the same Wi-Fi, open <span className="lan-url">{net.lan}</span> in your phone's browser
+              (keep HQ running on this computer).</>
+            ) : (
+              <>To use HQ on your phone, set <code>HQ_HOST=0.0.0.0</code> in the file <code>.env</code> and
+              restart HQ. Any device on your network can open it then.</>
+            )}
           </p>
         </>
       )}

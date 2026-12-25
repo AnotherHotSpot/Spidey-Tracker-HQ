@@ -292,7 +292,7 @@ function buildHqServer(sessionTag, getTurnCtx) {
         } catch (e) {
           out = { error: e.message };
         }
-        span?.end(out && out.error ? { error: out.error } : undefined);
+        span?.end(out && out.error ? { failed: true } : undefined); // its text can quote what was said
         return {
           content: [{ type: 'text', text: JSON.stringify(out) }],
           ...(out && out.error ? { isError: true } : {}),

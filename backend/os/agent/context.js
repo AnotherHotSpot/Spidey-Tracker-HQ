@@ -4,8 +4,9 @@
 // per-turn data after the breakpoint. Budget: ~2k tokens total (~8k chars),
 // enforced by truncating the volatile lists, never the instructions.
 //
-// Every assembled prompt is appended to data/os/context.log for inspection.
-import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
+// Nothing of it is written down. Until v1.6.2 every prompt went into
+// data/os/context.log, with the user's words, schedule and tasks in it.
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { db, getSetting } from '../../db.js';
@@ -14,8 +15,6 @@ import { contentActive, allEarsActive, studyStatus } from '../protocols.js';
 import { dateStr, timeStr, addDays } from '../../lib/dates.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
-const logDir = path.join(root, 'data', 'os');
-const logPath = path.join(logDir, 'context.log');
 
 const STABLE_INSTRUCTIONS = `You are Spidey, the HQ/OS agent inside HQ — a local-first personal life manager (classes, calendar, tasks, budget, habits, people). If asked your name, it is Spidey. You act on the user's own data through tools; you never invent records.
 
@@ -203,7 +202,7 @@ async function brainMemories(utterance) {
   }
 }
 
-export async function buildSystemPrompt(utterance, { sessionId = null } = {}) {
+export async function buildSystemPrompt(utterance) {
   const memories = await brainMemories(utterance);
   const cfg = getOsConfig();
   const webBlock = cfg.agent.web.enabled ? WEB_INSTRUCTIONS : '';
@@ -231,15 +230,6 @@ export async function buildSystemPrompt(utterance, { sessionId = null } = {}) {
   // ~2k-token ceiling (chars/4 heuristic); instructions are never cut.
   const budgetChars = 8000 - stable.length;
   const volatileFinal = volatile.length > budgetChars ? volatile.slice(0, budgetChars) + '\n…(truncated)' : volatile;
-
-  try {
-    mkdirSync(logDir, { recursive: true });
-    appendFileSync(
-      logPath,
-      `\n===== ${new Date().toISOString()} session=${sessionId ?? '-'} utterance=${JSON.stringify(clip(utterance ?? '', 200))}\n` +
-        `--- stable (${stable.length} chars, cached prefix)\n${stable}\n--- volatile (${volatileFinal.length} chars)\n${volatileFinal}\n`
-    );
-  } catch { /* logging must never break a turn */ }
 
   return { stable, volatile: volatileFinal };
 }

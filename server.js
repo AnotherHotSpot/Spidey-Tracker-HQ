@@ -32,12 +32,11 @@ import { isLocked, touchActivity } from './backend/os/lock.js';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 8787);
-// Bind address. Default = all interfaces, which is what makes "open on your
-// phone" work — but it also means every device on the network can reach HQ, so
-// it is a deliberate default, announced at boot. Set HQ_HOST=127.0.0.1 to keep
-// HQ strictly on this machine. The net-guard (Origin/Host checks) defends the
-// browser attack surface either way; HQ_HOST is how you scope LAN reach.
-const HOST = process.env.HQ_HOST || '0.0.0.0';
+// Bind address. Default = this machine only (v1.6.2). Set HQ_HOST=0.0.0.0 to
+// open HQ to the network ("open on your phone"): then every device on it can
+// reach HQ, which boot announces. The net-guard (Origin/Host checks) defends
+// the browser attack surface either way.
+const HOST = process.env.HQ_HOST || '127.0.0.1';
 const dev = process.env.NODE_ENV !== 'production';
 
 // TEST-ONLY. The parity gate (backend/test/api-gate.test.js) compares this
@@ -114,6 +113,12 @@ const server = createServer((req, res) => {
     return res.end();
   }
   const { pathname } = new URL(req.url, 'http://localhost');
+  // Next answers under /_next/data/<build>/api/ too once a proxy.js exists, and no check
+  // for /api/ below would see it. HQ needs nothing under /_next/ but its scripts and styles.
+  if (pathname.startsWith('/_next/') && !pathname.startsWith('/_next/static/')) {
+    res.statusCode = 404;
+    return res.end();
+  }
 
   if (pathname.startsWith('/api/')) {
     // An /api answer is data, never a page of HQ. Several routes pass on what
@@ -144,15 +149,19 @@ const server = createServer((req, res) => {
     // startsWith('/api/os/lock/') would gate the very endpoint that unlocks —
     // locking the user out permanently with no way to reach the unlock verb.
     const isLockRoute = pathname === '/api/os/lock' || pathname.startsWith('/api/os/lock/');
-    if (!isLockRoute && isLocked()) {
+    // /api/health answers while locked too: electron/main.js and shell/webview.mjs
+    // wait for its 200 before they open a window, so with the lock on HQ could not
+    // be opened in its own app. It says {ok, app, time}, none of the user's data.
+    if (!isLockRoute && pathname !== '/api/health' && isLocked()) {
       res.statusCode = 423; // Locked
       res.setHeader('content-type', 'application/json; charset=utf-8');
       return res.end(JSON.stringify({ error: 'HQ is locked', locked: true }));
     }
-    // Any allowed API call is the user doing something, which restarts the
-    // idle countdown. Lock routes are excluded on purpose: polling the lock
-    // status from the lock screen must not hold the session open forever.
-    if (!isLockRoute) touchActivity();
+    // Only a person restarts the idle countdown: a click, a key or the wheel in an
+    // HQ window (app/(app)/layout.jsx says so with this header), or a spoken
+    // sentence. A request by itself does not count: the alert bell, the weather and
+    // the live map ask on a clock, and while those counted, an open window never locked.
+    if (req.headers['x-hq-input'] === '1') touchActivity();
   }
 
   if (pathname.startsWith('/models/')) return serveModel(req, res, pathname);
@@ -166,7 +175,7 @@ const server = createServer((req, res) => {
 // THIS server, and anything we don't hand to it gets closed. Without this the
 // dev client never connects and the app never hydrates — every page renders as
 // frozen server HTML.
-attachOsWebSocket(server, app.getUpgradeHandler());
+attachOsWebSocket(server, app.getUpgradeHandler(), isLocked);
 
 server.listen(PORT, HOST, () => {
   console.log(`\n  HQ ready → http://localhost:${PORT}`);
@@ -176,8 +185,8 @@ server.listen(PORT, HOST, () => {
     console.log(`  on your network → http://${ip}:${PORT}  (open on your phone)`);
     console.log(
       '  ⚠ reachable by any device on this network — the Origin/Host guard blocks\n' +
-      '    browser cross-site access, but not a deliberate LAN client. Set\n' +
-      '    HQ_HOST=127.0.0.1 to keep HQ on this machine only.\n'
+      '    browser cross-site access, but not a deliberate LAN client. Remove\n' +
+      '    HQ_HOST to keep HQ on this machine only.\n'
     );
   } else if (!onAllInterfaces) {
     console.log(`  bound to ${HOST} only (HQ_HOST) — not reachable from other devices\n`);

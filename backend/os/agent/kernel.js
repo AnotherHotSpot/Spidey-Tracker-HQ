@@ -300,7 +300,7 @@ export async function runTurn({ sessionId, utterance, deps, onToken, systemExtra
   // measured from turn start and reported in agent.responded (see /os/events).
   // The `tr` trace carries the same story at full resolution (every model round
   // trip, every tool) into data/trace/voice-latency.json.
-  const tr = trace ?? startTrace({ source: 'text', sessionId: session.id, utterance });
+  const tr = trace ?? startTrace({ source: 'text', sessionId: session.id });
   const ownsTrace = !trace; // a typed turn's trace ends when the turn does
   // The permission gate runs deep inside the SDK's callback, far from this
   // scope — it reads the trace off the session instead of being handed one.
@@ -308,7 +308,7 @@ export async function runTurn({ sessionId, utterance, deps, onToken, systemExtra
   tr?.note({ model, build_mode: buildActive(), ...(effort ? { effort } : {}) });
   const tStart = performance.now();
   const ctxSpan = tr?.begin('context.build', { note: 'system prompt: schedule, brain memories, vault, status' });
-  const { stable, volatile } = await buildSystemPrompt(utterance, { sessionId: session.id });
+  const { stable, volatile } = await buildSystemPrompt(utterance);
   const contextMs = Math.round(performance.now() - tStart);
   ctxSpan?.end({ stable_chars: stable?.length ?? 0, volatile_chars: volatile?.length ?? 0 });
   let tFirstToken = 0;
@@ -483,7 +483,7 @@ export function prewarmSession(sessionId, { fast = false } = {}) {
     const effort = effortFor(fast, cfg);
     // Only the STABLE block matters here (it is what a child is built with);
     // the volatile block rides each turn's user message.
-    const { stable } = await buildSystemPrompt('', { sessionId: session.id });
+    const { stable } = await buildSystemPrompt('');
     const canUseTool = (name, input, opts) => gate(session, name, input, opts);
     getWarmSession(session.id, { canUseTool }).prewarm({ systemStable: stable, model, effort });
   })().catch(() => { /* best-effort: the next turn simply boots cold */ });

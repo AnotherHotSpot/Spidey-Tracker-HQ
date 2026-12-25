@@ -329,9 +329,13 @@ what is installed where, and reports which brain HQ can actually reach.
 - HQ has no login (it's single-user and local), so it guards its own boundary:
   a built-in **Origin/Host check** blocks cross-site requests (CSRF),
   cross-origin WebSockets, and DNS-rebinding, and only HQ's own pages may call
-  its API. **Update to v1.6.1 or later:** before it, a web page you visited while
-  HQ was running could run a program on your computer through the map's camera
-  proxy. Full analysis in
+  its API. **Update to v1.6.2 or later:** before v1.6.1 a web page you visited
+  while HQ was running could run a program on your computer through the map's
+  camera proxy; before v1.6.2 every device on your network could open HQ, and the
+  lock screen left gaps (HQ's data could be fetched past it, the microphone stayed
+  on behind it, and an open HQ window never locked by itself). Quit HQ and open it
+  again after the update. To use it on your phone, set `HQ_HOST=0.0.0.0` in `.env`.
+  Full analysis in
   [`docs/os/THREAT_MODEL.md`](docs/os/THREAT_MODEL.md).
 - Agent safety: mutating tools require confirmation by default; dangerous
   capabilities (shell access, self-modification) are off by default and gated

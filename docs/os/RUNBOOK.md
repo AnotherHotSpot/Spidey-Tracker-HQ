@@ -69,7 +69,9 @@ code path: `@anthropic-ai/claude-agent-sdk` is imported by
 
 ## Inspecting what the model saw / spent
 
-- Assembled system prompts: `data/os/context.log` (stable + volatile parts).
+- The assembled system prompt is what `buildSystemPrompt()` in
+  `backend/os/agent/context.js` returns. It is not kept: until v1.6.2 every one
+  went into `data/os/context.log`, which you can delete.
 - Actions and decisions: `os_events` (page tail or `GET /api/os/events`).
 - Tokens, cache hits, latency, modeled cost: `/os/usage` or
   `GET /api/os/usage/summary?days=30`.

@@ -32,8 +32,11 @@ export function registerWsRoute(pathname, routeWss) {
  * It never showed up under Express because Vite served the UI from its own
  * process, so there was no Next HMR socket here to destroy. Hosting Next on
  * this server is what surfaced it.
+ *
+ * `isLocked` is passed IN rather than imported: lock.js imports events.js, which
+ * imports this file for broadcast().
  */
-export function attachOsWebSocket(server, onUnhandled) {
+export function attachOsWebSocket(server, onUnhandled, isLocked = () => false) {
   state.wss = new WebSocketServer({ noServer: true });
   state.wss.on('connection', (socket) => {
     socket.send(JSON.stringify({ type: 'os.hello', ts: Date.now() }));
@@ -51,9 +54,20 @@ export function attachOsWebSocket(server, onUnhandled) {
       socket.destroy();
       return;
     }
+    // "//" is no address, and parsing it throws (server.js has the same check).
+    if (!URL.canParse(req.url, 'http://localhost')) return socket.destroy();
     const { pathname } = new URL(req.url, 'http://localhost');
     const route = state.routes.get(pathname);
     if (route) {
+      // The lock, applied to sockets. server.js's 423 gate runs on the 'request'
+      // event and an upgrade is a different one, so a locked HQ still handed out
+      // the agent-token stream. OUR routes only: Next's own socket must pass, or
+      // the lock screen itself never comes up in dev.
+      if (isLocked()) {
+        socket.write('HTTP/1.1 423 Locked\r\nConnection: close\r\n\r\n');
+        socket.destroy();
+        return;
+      }
       route.handleUpgrade(req, socket, head, (client) => route.emit('connection', client, req));
       return;
     }

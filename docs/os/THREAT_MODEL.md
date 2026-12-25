@@ -194,9 +194,9 @@ entirely.
 ## Threat 7 — The network / web surface (added v0.62.0)
 
 Everything above is about the *content* HQ ingests. This threat is about the
-*server itself*: HQ listens on a TCP port, and by default on **all network
-interfaces** (that is what makes "open on your phone" work). Two adversaries
-follow from that:
+*server itself*: HQ listens on a TCP port. By default only this machine can reach
+it (v1.6.2; before that it was every device on the network); `HQ_HOST=0.0.0.0`
+opens it for "open on your phone". Two adversaries follow from that:
 
 - **A web page the user visits** while HQ is running. It cannot read HQ's
   responses cross-origin (the same-origin policy stops that), but without
@@ -211,8 +211,8 @@ follow from that:
   - **DNS rebinding** — rebind the attacker's own domain to `127.0.0.1` and the
     page's requests become "same-origin", letting it *read* every response —
     finances, people, vault search results.
-- **A device on the same LAN** (coffee-shop / dorm Wi-Fi). With the all-
-  interfaces bind, it can reach every route and the agent with no credential.
+- **A device on the same LAN** (coffee-shop / dorm Wi-Fi). With `HQ_HOST=0.0.0.0`
+  it can reach every route and the agent with no credential.
 
 **Controls:**
 
@@ -225,11 +225,11 @@ follow from that:
    (curl/tests send no `Origin`) through untouched. Unit-tested
    (`net-guard.test.js`) and live-verified (cross-origin POST/WS → 403,
    forged `Host` → 403, same-origin → 200).
-2. **`HQ_HOST` bind control.** Default stays all-interfaces (the phone feature),
-   but the boot log now *announces* the LAN exposure, and `HQ_HOST=127.0.0.1`
-   scopes HQ to this machine only. The net-guard defends the browser surface in
-   both modes; `HQ_HOST` is the control for a deliberate LAN client, which the
-   Origin/Host check cannot stop (it can forge a valid `Host`).
+2. **`HQ_HOST` bind control.** The default is this machine only (v1.6.2).
+   `HQ_HOST=0.0.0.0` opens HQ to the network (the phone feature), and the boot log
+   *announces* it. The net-guard defends the browser surface in both modes;
+   `HQ_HOST` is the control for a deliberate LAN client, which the Origin/Host
+   check cannot stop (it can forge a valid `Host`).
 3. **Only HQ's own pages may call `/api/` (v1.6.1).** The net-guard's rule lets a
    request without an `Origin` through, and that is what a link, a picture or a
    frame on another page sends. Until v1.6.1 one of those GETs reached a route
@@ -253,9 +253,8 @@ follow from that:
 **Residual risk — stated plainly:** HQ has **no authentication** by design (it
 is a single-user local app). The net-guard stops the browser-based attacks that
 need only a visited page — the realistic threat — but a deliberate, non-browser
-client on the same LAN can still forge a valid `Host` header and reach the API.
-The control for that is the bind address: run with `HQ_HOST=127.0.0.1` on
-untrusted networks, or only enable LAN access on networks you trust. Adding a
+client on the same LAN can still forge a valid `Host` header and reach the API
+once you open HQ with `HQ_HOST=0.0.0.0`. Only do that on networks you trust. Adding a
 shared-secret / device-pairing step is the natural next tier if per-request auth
 is ever wanted; it is deliberately not built today.
 
